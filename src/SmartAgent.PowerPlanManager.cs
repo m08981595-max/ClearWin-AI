@@ -490,22 +490,33 @@ namespace ClearWin
         }
 
         // === Restore balanced or previous power plan on game exit ===
-        public static bool RestoreBalancedOrPreviousPowerPlan(string previousPlanGuid = null)
+        public static bool RestoreBalancedOrPreviousPowerPlan(string previousPlanGuid = null, bool fromGameExit = false)
         {
+            // The game-exit wording is only accurate when the caller explicitly marks this as a game exit.
+            // All other callers (post-boot settling, shutdown restore, tests, etc.) get a neutral reason.
+            const string neutralReason = "استعادة خطة الطاقة المعتادة بعد انتهاء نافذة الأداء العالي";
+            const string gameExitSimReason = "الخروج من اللعبة: تمت استعادة خطة الطاقة المتوازنة (Balanced) تلقائياً لتبريد المعالج وترشيد الطاقة.";
+            const string gameExitLiveReason = "الخروج من اللعبة: تمت استعادة خطة الطاقة الأصلية تلقائياً لتبريد المعالج وترشيد الطاقة.";
+            string simReason = fromGameExit ? gameExitSimReason : neutralReason;
+            string liveReason = fromGameExit ? gameExitLiveReason : neutralReason;
+
             if (DisableRealExecution)
             {
                 AiDecisionLogger.RecordDecision(
                     "SwitchPowerPlan",
-                    "الخروج من اللعبة: تمت استعادة خطة الطاقة المتوازنة (Balanced) تلقائياً لتبريد المعالج وترشيد الطاقة.",
+                    simReason,
                     0.96,
                     "PowerPlan",
                     "SIMULATED",
-                    "محاكاة استعادة خطة الطاقة المتوازنة دون تغيير إعدادات النظام الحقيقية."
+                    "محاكاة استعادة خطة الطاقة المتوازنة دون تغيير إعدادات النظام الحقيقية.",
+                    0,
+                    "simulated"
                 );
                 return true;
             }
             try
             {
+                var sw = Stopwatch.StartNew();
                 string bestPerfGuid = FindBestPerformancePlanGuid();
                 string planToRestore = previousPlanGuid;
 
@@ -537,14 +548,17 @@ namespace ClearWin
                 {
                     Instance._currentPowerPlan = "balanced";
                 }
+                sw.Stop();
 
                 AiDecisionLogger.RecordDecision(
                     "SwitchPowerPlan",
-                    "الخروج من اللعبة: تمت استعادة خطة الطاقة الأصلية تلقائياً لتبريد المعالج وترشيد الطاقة.",
+                    liveReason,
                     0.96,
                     "PowerPlan",
                     "SUCCESS",
-                    "إعادة خطة الطاقة إلى الوضع الطبيعي على سطح المكتب."
+                    "إعادة خطة الطاقة إلى الوضع الطبيعي على سطح المكتب.",
+                    sw.ElapsedMilliseconds,
+                    "live"
                 );
 
                 CWLog.Info("PowerPlanManager", "Restored power plan to: " + planToRestore);
@@ -691,7 +705,9 @@ namespace ClearWin
                         0.96,
                         "Gaming",
                         "SIMULATED",
-                        string.Format("محاكاة توجيه الرندر لكارت الشاشة المنفصل لـ {0} دون تعديل سجل النظام الحقيقي.", procName)
+                        string.Format("محاكاة توجيه الرندر لكارت الشاشة المنفصل لـ {0} دون تعديل سجل النظام الحقيقي.", procName),
+                        0,
+                        "simulated"
                     );
                 }
                 return true;
@@ -699,6 +715,7 @@ namespace ClearWin
             bool modified = false;
             try
             {
+                var sw = Stopwatch.StartNew();
                 const string gpuPrefSubKey = @"Software\Microsoft\DirectX\UserGpuPreferences";
 
                 // A. Bind active executable in DirectX UserGpuPreferences (with backup)
@@ -738,13 +755,16 @@ namespace ClearWin
                     }
 
                     // D. Log the action in Arabic in AiDecisionLogger
+                    sw.Stop();
                     AiDecisionLogger.RecordDecision(
                         "BalanceGameLoad",
                         string.Format("بدء اللعبة: إلزام تشغيل {0} على كارت الشاشة المنفصل (High-Performance GPU) وتفعيل خطة الطاقة القصوى.", procName),
                         0.96,
                         "Gaming",
                         "SUCCESS",
-                        string.Format("توجيه الرندر لكارت الشاشة المنفصل مع حفظ نسخة استعادة آمنة لـ {0}.", procName)
+                        string.Format("توجيه الرندر لكارت الشاشة المنفصل مع حفظ نسخة استعادة آمنة لـ {0}.", procName),
+                        sw.ElapsedMilliseconds,
+                        "live"
                     );
                 }
             }

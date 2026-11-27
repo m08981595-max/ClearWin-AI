@@ -34,7 +34,7 @@ The Hybrid SmartAgent architecture is present in source and committed at `ecfef0
 
 ---
 
-## 3. Security — MAIN BINARIES SIGNED, INSTALLERS STILL UNSIGNED (`MEASURED`)
+## 3. Security — MAIN BINARIES AND SETUP SIGNED (`MEASURED`)
 
 The self-signed certificate `CN=ClearWin Technologies` (thumbprint `DF4A1FD31F8ECC91E237492EBBBF45DAC675DAA6`, valid to 2027-11-25) was added to **CurrentUser\Root** on this machine. `Get-AuthenticodeSignature` then returned:
 
@@ -45,9 +45,11 @@ The self-signed certificate `CN=ClearWin Technologies` (thumbprint `DF4A1FD31F8E
 | `_ClearWin_Engine/release/v2.7.7/ClearWin-Setup-2.7.7.exe` | **Valid** — `Signature verified.` Same signer and DigiCert timestamp; rebuilt from the SDK Release output |
 | `_ClearWin_Engine/ClearWin-Setup.exe` (web bootstrapper) | **NotSigned** |
 
-**Impact and limits:** local SmartScreen/UAC trust warnings are bypassed **on this machine only**, because the self-signed root is in the current user's Trusted Root store. This does **not** transfer to other machines: a CA-issued certificate is still required for distribution. The AdminHelper binary was copied from the legacy `bin/` output into `bin/Release/net472/` before signing, because the SDK-style project does not yet emit that second executable. `installer.iss` now packages `bin\Release\net472` (including `Resources\AI`) and `SHA256SUMS.txt` was refreshed after the rebuild; the web bootstrapper remains unsigned.
+**Impact and limits:** local SmartScreen/UAC trust warnings are bypassed **on this machine only**, because the self-signed root is in the current user's Trusted Root store. This does **not** transfer to other machines: a CA-issued certificate is still required for distribution. `installer.iss` now packages `Wpf.Ui.dll` / `Wpf.Ui.Abstractions.dll` (fixing the 20:48 Mica startup regression), `AgentHost.exe`, `ClearWin.Background.dll` and `register-helper-task.ps1`. The installer registers a `ClearWin AdminHelper` scheduled task with `RunLevel=Highest` and writes a per-install token; the web bootstrapper remains unsigned. `SHA256SUMS.txt` was refreshed after the rebuild.
 
 Positive controls that **do** exist in code (`SOURCE-CONFIRMED`, not a substitute for signing): ephemeral 32-byte bridge token with Origin/Referer checks in `LocalWebBridge.cs`, web-action allowlist in `WebUiHost.cs`, and AdminHelper named-pipe parent-PID authentication in `AdminHelperProgram.cs`.
+
+**Developer Whitelist (`MEASURED`, 2026-11-25):** `src/DevWhitelist.cs` is compiled into both `ClearWin.exe` and `ClearWin.Background.dll`. `ProcessWhitelist.json` is created once (writable app folder, otherwise `%LOCALAPPDATA%\ClearWin`) with 6 default names: `WorkBuddyAI`, `opencode-cli`, `Code`, `devenv`, `AgentHost`, `ClearWin`. `TryKill()` in `SmartAgent.HybridAI.cs` now bypasses any whitelisted process and writes `Bypassed [Name] - Whitelisted` to `agenthost.log`; verified by probe (`WorkBuddyAI=True`, `opencode-cli=True`, `notepad=False`, bypass line present). The TrayHost "Developer Whitelist" toggle now calls `DevWhitelist.SetEnabled()` and persists to the JSON file; the file is not re-read on every tick.
 
 ---
 
@@ -77,7 +79,12 @@ Positive controls that **do** exist in code (`SOURCE-CONFIRMED`, not a substitut
 |---|---|---|
 | P1 | Decide whether to retire `build.ps1` | SDK build is green with zero warnings |
 | P1 | Sign the root web bootstrapper and replace the local self-signed root with a CA-issued certificate for distribution | Current trust is local-only; bootstrapper is still unsigned |
-| P1 | Add AdminHelper as a second SDK project instead of copying the legacy binary | Release packaging currently depends on a legacy build artifact |
+| P1 | Add AdminHelper as a second SDK project instead of copying the legacy binary | **Done** — `src/AdminHelper/ClearWin.AdminHelper.csproj` now builds the real source (OutputPath fixed to `..\..\bin\Release\net472\`); the earlier wrong path silently packaged the legacy binary |
+| P1 | Restore ClearWin UI from the system tray / a second launch | **Done (`MEASURED`)** — startup with `--tray` now creates the HWND before hiding and waits for a named restore event; second launch at 18:30 produced `Restore event received`, `Window restored from tray/second launch`, and a visible window (`HWND=1311608`, `MainWindowTitle=ClearWin`) |
+| P1 | Minimize-to-tray must always leave a tray icon | **Done (`MEASURED`)** — tray icon is now created even in SafeStartup; full context-menu reflection bug fixed; `Tray icon initialized with full context menu`, `Window minimized to tray (icon=True)` measured |
+| P1 | AI decision log must not contain fabricated entries | **Done (`MEASURED`)** — removed `SeedBaselineRecords()` file writes and test-generated records; every new record carries `source` (`live`/`simulated`), legacy lines load as `legacy-unverified` and show a UI badge; measured `BootPerformanceBurst durationMs=938 source=live`, 4/4 new lines tagged; build 0 warnings/errors |
+| P1 | Power-plan decisions must not claim a game exit when none occurred | **Done (`MEASURED`)** — `RestoreBalancedOrPreviousPowerPlan(previousPlanGuid, fromGameExit=false)` now logs a neutral reason by default; genuine game-exit callers pass the flag. Measured after reinstall: `SwitchPowerPlan dur=796 src=live reason=استعادة خطة الطاقة المعتادة بعد انتهاء نافذة الأداء العالي` |
+| P1 | Wire `AgentHost` to the registered AdminHelper pipe | **Done — both server and client measured.** Handshake/ping `Connected`; `process.kill` end-to-end through the pipe with kill success, `PROTECTED_PROCESS` (lsass), `SELF_KILL_BLOCKED`, `INVALID_PID`, `PROCESS_NOT_FOUND` all measured. Client path measured via `AdminHelperClient` probe: `ENABLED=True`, sync `Killed`, async victim dead, both `agenthost.log` lines written. Elevated *target* kill not directly measured (would need one admin-shell test); the Helper itself is confirmed high-IL |
 | P0 | Inject a trained `ml_nn_v2.dat` into fresh install packages | Cold-start neural behaviour is unvalidated |
 | P1 | Re-run `build-tests.ps1` and record the actual pass/fail count | No current test evidence |
 | P1 | VM-validate the 4 locked tweaks | 4/27 tweaks are still unverified |

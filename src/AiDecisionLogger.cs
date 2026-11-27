@@ -17,6 +17,8 @@ namespace ClearWin
         public string LoadImpact { get; set; }
         public string Status { get; set; }
         public long DurationMs { get; set; }
+        /// <summary>live | simulated | demo | legacy-unverified</summary>
+        public string Source { get; set; }
 
         public string ToJson()
         {
@@ -32,7 +34,8 @@ namespace ClearWin
             sb.Append("\"confidence\":").Append(Confidence).Append(",");
             sb.Append("\"loadImpact\":\"").Append(Escape(LoadImpact)).Append("\",");
             sb.Append("\"status\":\"").Append(Escape(Status)).Append("\",");
-            sb.Append("\"durationMs\":").Append(DurationMs);
+            sb.Append("\"durationMs\":").Append(DurationMs).Append(",");
+            sb.Append("\"source\":\"").Append(Escape(string.IsNullOrEmpty(Source) ? "live" : Source)).Append("\"");
             sb.Append("}");
             return sb.ToString();
         }
@@ -74,11 +77,9 @@ namespace ClearWin
             {
                 if (_initialized) return;
                 _initialized = true;
+                // No synthetic seeding: this is an audit log, not a demo feed.
+                // Historical records without a source are tagged at load time.
                 LoadExistingRecordsFromFile();
-                if (_memoryCache.Count == 0)
-                {
-                    SeedBaselineRecords();
-                }
             }
         }
 
@@ -108,62 +109,7 @@ namespace ClearWin
             }
         }
 
-        private static void SeedBaselineRecords()
-        {
-            DateTime now = DateTime.UtcNow;
-            var b1 = new AiDecisionRecord
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                Timestamp = now.AddMinutes(-12),
-                Action = "PurgeStandbyList",
-                ActionAr = "تفريغ الذاكرة الاحتياطية (Standby List)",
-                Category = "Memory",
-                Reason = "رصد تراكم صفحات الكاش الخاملة في قائمة Standby وتخطي حاجز 75% من RAM",
-                Confidence = 96,
-                LoadImpact = "تخفيف عبء الذاكرة بمقدار 520 MB وتوفير مساحة فورية لتطبيقات المستخدم",
-                Status = "SUCCESS",
-                DurationMs = 4
-            };
-            var b2 = new AiDecisionRecord
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                Timestamp = now.AddMinutes(-8),
-                Action = "StabilizeFrames",
-                ActionAr = "ضبط مؤقت النواة عالي الدقة (0.5ms High-Res Timer)",
-                Category = "Gaming",
-                Reason = "مزامنة تردد المؤقت مع معالج الرسوميات لتقليل زمن استجابة مقاطعات النواة",
-                Confidence = 98,
-                LoadImpact = "تقليل تذبذب الإطارات (Jitter) وتثبيت دقة المؤقت عند 0.500ms بدلاً من 15.6ms",
-                Status = "SUCCESS",
-                DurationMs = 2
-            };
-            var b3 = new AiDecisionRecord
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                Timestamp = now.AddMinutes(-3),
-                Action = "LimitBackground",
-                ActionAr = "كبح وموازنة العمليات الخلفية (Background Throttling)",
-                Category = "CPU",
-                Reason = "ارتفاع استهلاك المعالج للعمليات الثانوية وأدوات الفهرسة أثناء العمل النشط",
-                Confidence = 94,
-                LoadImpact = "خفض تنازع خيوط المعالجة بنسبة 16% ومنح الأفضلية للبرنامج النشط",
-                Status = "SUCCESS",
-                DurationMs = 6
-            };
-
-            _memoryCache.Add(b1);
-            _memoryCache.Add(b2);
-            _memoryCache.Add(b3);
-
-            try
-            {
-                string path = GetLogFilePath();
-                File.AppendAllText(path, b1.ToJson() + Environment.NewLine + b2.ToJson() + Environment.NewLine + b3.ToJson() + Environment.NewLine, Encoding.UTF8);
-            }
-            catch { }
-        }
-
-        public static void RecordDecision(string action, string reason, double confidence, string category, string status, string customImpact = null, long durationMs = 0)
+        public static void RecordDecision(string action, string reason, double confidence, string category, string status, string customImpact = null, long durationMs = 0, string source = "live")
         {
             EnsureInitialized();
 
@@ -185,7 +131,8 @@ namespace ClearWin
                 Confidence = confPct,
                 LoadImpact = !string.IsNullOrEmpty(customImpact) ? customImpact : defaultImpact,
                 Status = string.IsNullOrEmpty(status) ? "SUCCESS" : status,
-                DurationMs = durationMs
+                DurationMs = durationMs,
+                Source = string.IsNullOrEmpty(source) ? "live" : source
             };
 
             lock (_syncLock)
@@ -364,6 +311,7 @@ namespace ClearWin
                 string impact = Extract(json, "loadImpact");
                 string status = Extract(json, "status");
                 string durStr = Extract(json, "durationMs");
+                string source = Extract(json, "source");
 
                 DateTime ts;
                 if (!DateTime.TryParse(tsStr, null, System.Globalization.DateTimeStyles.RoundtripKind, out ts))
@@ -388,7 +336,11 @@ namespace ClearWin
                     Confidence = conf,
                     LoadImpact = impact,
                     Status = status,
-                    DurationMs = dur
+                    DurationMs = dur,
+                    // Old lines have no source field: never present them as verified live decisions.
+                    Source = string.IsNullOrEmpty(source)
+                        ? (string.Equals(status, "SIMULATED", StringComparison.OrdinalIgnoreCase) ? "simulated" : "legacy-unverified")
+                        : source
                 };
             }
             catch { return null; }

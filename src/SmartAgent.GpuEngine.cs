@@ -518,12 +518,15 @@ namespace ClearWin
                     0.95,
                     "Graphics",
                     "SIMULATED",
-                    "تم التحقق من منطق توجيه الرسوميات في وضع المحاكاة دون تعديل سجل النظام الحقيقي."
+                    "تم التحقق من منطق توجيه الرسوميات في وضع المحاكاة دون تعديل سجل النظام الحقيقي.",
+                    0,
+                    "simulated"
                 );
                 return true;
             }
             try
             {
+                var sw = Stopwatch.StartNew();
                 bool anySuccess = false;
                 bool isElevated = IsCurrentProcessElevated();
 
@@ -566,6 +569,7 @@ namespace ClearWin
                 AddLogOpt("OptimizeGpuPerformance", anySuccess
                     ? "Applied backed-up GPU routing and DXGI low-latency settings"
                     : "Skipped GPU registry optimization (no modifiable target keys)");
+                sw.Stop();
 
                 AiDecisionLogger.RecordDecision(
                     "OptimizeGpuPerformance",
@@ -577,7 +581,9 @@ namespace ClearWin
                     anySuccess ? "SUCCESS" : "SKIPPED",
                     anySuccess
                         ? "تم تطبيق إعدادات الرسوميات القابلة للاستعادة مع حفظ القيم الأصلية في سجل الاسترجاع."
-                        : "لم يتم تعديل أي مفتاح سجل غير مصرح به."
+                        : "لم يتم تعديل أي مفتاح سجل غير مصرح به.",
+                    sw.ElapsedMilliseconds,
+                    "live"
                 );
 
                 return anySuccess;
@@ -611,13 +617,16 @@ namespace ClearWin
                     0.92,
                     "Graphics",
                     "SIMULATED",
-                    "تم التحقق من منطق تحرير ذاكرة الفيديو الخلفية في وضع المحاكاة."
+                    "تم التحقق من منطق تحرير ذاكرة الفيديو الخلفية في وضع المحاكاة.",
+                    0,
+                    "simulated"
                 );
                 return true;
             }
 
             try
             {
+                var sw = Stopwatch.StartNew();
                 // Identify foreground process PID to never disturb it
                 uint fgPid = 0;
                 IntPtr fgHwnd = GetForegroundWindow();
@@ -692,6 +701,7 @@ namespace ClearWin
 
                 double reclaimedMb = totalBytesReclaimed / (1024.0 * 1024.0);
                 AddLogOpt("ShedBackgroundGpuMemory", string.Format("Trimmed {0} background GPU-accelerated apps, freed ~{1:F1} MB RAM/VRAM surfaces", trimmedCount, reclaimedMb));
+                sw.Stop();
 
                 AiDecisionLogger.RecordDecision(
                     "ShedBackgroundGpuMemory",
@@ -699,7 +709,9 @@ namespace ClearWin
                     0.92,
                     "Graphics",
                     "SUCCESS",
-                    "إجبار ويندوز و DWM على إخلاء أسطح العرض للتطبيقات غير النشطة بالخلفية لضمان عدم حدوث ترحيل للذاكرة (VRAM Paging) أثناء اللعب."
+                    "إجبار ويندوز و DWM على إخلاء أسطح العرض للتطبيقات غير النشطة بالخلفية لضمان عدم حدوث ترحيل للذاكرة (VRAM Paging) أثناء اللعب.",
+                    sw.ElapsedMilliseconds,
+                    "live"
                 );
 
                 _lastExecutionSuccess = true;
@@ -733,13 +745,16 @@ namespace ClearWin
                     0.90,
                     "Graphics",
                     "SIMULATED",
-                    "تم التحقق من منطق تنظيف كاش التظليل في وضع المحاكاة دون حذف ملفات النظام."
+                    "تم التحقق من منطق تنظيف كاش التظليل في وضع المحاكاة دون حذف ملفات النظام.",
+                    0,
+                    "simulated"
                 );
                 return true;
             }
 
             try
             {
+                var sw = Stopwatch.StartNew();
                 string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (string.IsNullOrEmpty(localAppData) || !Directory.Exists(localAppData))
                 {
@@ -791,6 +806,7 @@ namespace ClearWin
 
                 double mbFreed = bytesFreed / (1024.0 * 1024.0);
                 AddLogOpt("PurgeGpuShaderCache", string.Format("Purged {0} stale shader cache files ({1:F1} MB freed)", filesPurged, mbFreed));
+                sw.Stop();
 
                 AiDecisionLogger.RecordDecision(
                     "PurgeGpuShaderCache",
@@ -798,7 +814,9 @@ namespace ClearWin
                     0.90,
                     "Graphics",
                     "SUCCESS",
-                    "التخلص من الكاش المتراكم والتالف لمنع التقطيع اللحظي (Micro-Stutter) وهبوط الفريمات الناتج عن البحث في كاش قديم."
+                    "التخلص من الكاش المتراكم والتالف لمنع التقطيع اللحظي (Micro-Stutter) وهبوط الفريمات الناتج عن البحث في كاش قديم.",
+                    sw.ElapsedMilliseconds,
+                    "live"
                 );
 
                 _lastExecutionSuccess = true;

@@ -964,13 +964,51 @@ namespace ClearWin
 
         private static bool TryKill(Process p)
         {
+            string safeName = null;
+            int pid = -1;
             try
             {
-                int pid = SafePid(p);
+                safeName = SafeProcessName(p);
+                if (ClearWin.Background.DevWhitelist.IsWhitelisted(safeName))
+                {
+                    ClearWin.Background.DevWhitelist.LogBypass(safeName);
+                    return false;
+                }
+
+                pid = SafePid(p);
                 if (pid <= 0 || pid == Process.GetCurrentProcess().Id) return false;
                 p.Kill();
                 p.WaitForExit(1500);
                 return true;
+            }
+            catch (System.ComponentModel.Win32Exception wex)
+            {
+                return RelayElevatedKill(pid, safeName, wex);
+            }
+            catch (UnauthorizedAccessException uax)
+            {
+                return RelayElevatedKill(pid, safeName, uax);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Access denied on a direct kill: hand the PID to the elevated AdminHelper
+        /// task without blocking the tick loop (fire-and-forget relay).
+        /// </summary>
+        private static bool RelayElevatedKill(int pid, string processName, Exception reason)
+        {
+            try
+            {
+                if (pid <= 0 || !ClearWin.Background.AdminHelperClient.IsHelperEnabled())
+                {
+                    ClearWin.Background.AdminHelperClient.Log(
+                        "Process [" + (processName ?? ("pid" + pid)) + "] direct kill failed (" +
+                        reason.GetType().Name + ") and no elevated relay is available.");
+                    return false;
+                }
+                ClearWin.Background.AdminHelperClient.RequestElevatedKillAsync(pid, processName);
+                return false;
             }
             catch { return false; }
         }

@@ -3651,6 +3651,7 @@ function renderAiDecisionCard(dec){
        <div style="display:flex;gap:6px;align-items:center">
          <span class="pill ${badgeClass}" style="font-size:10px;padding:2px 8px">${escapeHtml(dec.category || 'General')}</span>
          <span class="pill good" style="font-size:10px;padding:2px 8px">ثقة ${dec.confidence || 95}%</span>
+         ${dec.source && dec.source !== 'live' ? `<span class="pill warn" style="font-size:10px;padding:2px 8px">${escapeHtml(dec.source === 'legacy-unverified' ? 'قديم غير موثّق' : dec.source)}</span>` : ''}
          <time style="font-size:10px;color:var(--muted)">${escapeHtml(dec.timeStr || '')}</time>
        </div>
      </div>

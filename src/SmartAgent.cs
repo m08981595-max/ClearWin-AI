@@ -5031,6 +5031,7 @@ namespace ClearWin
         // Aggressive 60 FPS Floor Lock: does whatever it takes to prevent PUBG/GameLoop dropping below 60
         public bool ExecuteAggressive60FpsLock(double currentFps)
         {
+            var fpsLockTimer = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 // 1. Force High Resolution Kernel Timer (0.500ms)
@@ -5057,13 +5058,15 @@ namespace ClearWin
                 ExecuteLimitBackground();
 
                 // 7. Log in Arabic to AiDecisionLogger
+                fpsLockTimer.Stop();
                 AiDecisionLogger.RecordDecision(
                     "StabilizeFrames",
                     string.Format("قفل الفريمات القسري (Aggressive 60 FPS Floor): تثبيت مؤقت النواة على 0.5ms، فك ركن كافة الأنوية، ورفع أولويات معالجة محاكي GameLoop/PUBG لمنع الهبوط دون 60 FPS."),
                     0.98,
                     "Gaming",
                     "SUCCESS",
-                    string.Format("تم رصد الفريمات عند {0:F0} FPS - تم استدعاء حزمة استقرار الإطارات القصوى لمنع أي Micro-stutters وتأمين الـ 60 FPS.", currentFps)
+                    string.Format("تم رصد الفريمات عند {0:F0} FPS - تم استدعاء حزمة استقرار الإطارات القصوى لمنع أي Micro-stutters وتأمين الـ 60 FPS.", currentFps),
+                    fpsLockTimer.ElapsedMilliseconds, "live"
                 );
 
                 return true;
@@ -6466,7 +6469,7 @@ namespace ClearWin
                 {
                     try
                     {
-                        RestoreBalancedOrPreviousPowerPlan(_originalPowerPlan);
+                        RestoreBalancedOrPreviousPowerPlan(_originalPowerPlan, fromGameExit: true);
                     }
                     catch (Exception exPowerRestore)
                     {
@@ -6589,7 +6592,7 @@ namespace ClearWin
             RecordDecisionOutcome(d.Action, success);
             try
             {
-                AiDecisionLogger.RecordDecision(d.Action, d.Reason, d.Confidence, d.Category.ToString(), success ? "SUCCESS" : "FAILED", null, d.ExecutionTimeMs);
+                AiDecisionLogger.RecordDecision(d.Action, d.Reason, d.Confidence, d.Category.ToString(), success ? "SUCCESS" : "FAILED", null, d.ExecutionTimeMs, "live");
             }
             catch { }
         }
@@ -6601,7 +6604,7 @@ namespace ClearWin
             lock (_decisionLock) { _decisionHistoryLog.Enqueue(entry); if (_decisionHistoryLog.Count > MAX_DECISION_LOG) _decisionHistoryLog.Dequeue(); }
             try
             {
-                AiDecisionLogger.RecordDecision(d.Action, d.Reason, d.Confidence, d.Category.ToString(), "INFO", null, d.ExecutionTimeMs);
+                AiDecisionLogger.RecordDecision(d.Action, d.Reason, d.Confidence, d.Category.ToString(), "INFO", null, d.ExecutionTimeMs, "live");
             }
             catch { }
         }

@@ -151,10 +151,15 @@ namespace ClearWin
 
                 if (startMinimized)
                 {
+                    // Ensure the native HWND exists before hiding. Without this,
+                    // SourceInitialized never fires, the WM_CLEARWIN_RESTORE hook is
+                    // never installed, and a second launch cannot restore the window.
+                    var hiddenHelper = new System.Windows.Interop.WindowInteropHelper(mainWin);
+                    hiddenHelper.EnsureHandle();
                     mainWin.WindowState = WindowState.Minimized;
                     mainWin.ShowInTaskbar = false;
                     mainWin.Hide();
-                    CWLog.Info("Program", "ClearWin started minimized in System Tray via command line flag.");
+                    CWLog.Info("Program", "ClearWin started minimized in System Tray via command line flag (HWND ready for restore).");
                     mainWin.ApplyPostBootStabilization();
                 }
                 else
@@ -292,33 +297,55 @@ namespace ClearWin
                 var current = Process.GetCurrentProcess();
                 var procs = Process.GetProcessesByName(current.ProcessName);
 
-                // Broadcast message to wake up and restore any existing instance running in system tray
-                try { PostMessage(HWND_BROADCAST, WM_CLEARWIN_RESTORE, IntPtr.Zero, IntPtr.Zero); } catch { }
-
                 IntPtr hWnd = IntPtr.Zero;
 
-                // 1. Try finding by title
-                hWnd = FindWindow(null, "ClearWin");
-                if (hWnd == IntPtr.Zero) hWnd = FindWindow(null, "ClearWin 2.7.7");
-                if (hWnd == IntPtr.Zero) hWnd = FindWindow(null, "ClearWin 2.7.7");
-                if (hWnd == IntPtr.Zero) hWnd = FindWindow(null, "ClearWin 2.7.4");
-
-                // 2. Try finding by MainWindowHandle of other instances
-                if (hWnd == IntPtr.Zero)
+                // A tray-only instance can take ~12s to build its window. Retry the
+                // restore broadcast until its message hook exists, instead of firing
+                // once into the void and silently exiting.
+                for (int attempt = 0; attempt < 30 && hWnd == IntPtr.Zero; attempt++)
                 {
-                    foreach (var p in procs)
+                    // Named event works even before the existing instance has an
+                    // HWND/message hook; the window broadcast is kept for compatibility.
+                    try
                     {
-                        if (p.Id != current.Id && p.MainWindowHandle != IntPtr.Zero)
+                        bool eventCreated;
+                        using (var restoreEvent = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
+                            "ClearWin_Restore_Event", out eventCreated))
                         {
-                            hWnd = p.MainWindowHandle;
-                            break;
+                            restoreEvent.Set();
+                        }
+                    }
+                    catch { }
+                    try { PostMessage(HWND_BROADCAST, WM_CLEARWIN_RESTORE, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    System.Threading.Thread.Sleep(500);
+
+                    hWnd = FindWindow(null, "ClearWin");
+                    if (hWnd == IntPtr.Zero) hWnd = FindWindow(null, "ClearWin 2.7.7");
+                    if (hWnd == IntPtr.Zero) hWnd = FindWindow(null, "ClearWin 2.7.4");
+                    if (hWnd == IntPtr.Zero)
+                    {
+                        foreach (var p in procs)
+                        {
+                            try
+                            {
+                                if (p.Id != current.Id && p.MainWindowHandle != IntPtr.Zero)
+                                {
+                                    hWnd = p.MainWindowHandle;
+                                    break;
+                                }
+                            }
+                            catch { }
                         }
                     }
                 }
 
-                // 3. If a window handle exists, bring it to front
+                // 3. If a window handle exists, ask the owner to restore itself via
+                // its WPF dispatcher (native ShowWindow alone leaves a WPF Hidden
+                // window invisible), then raise it as well.
                 if (hWnd != IntPtr.Zero)
                 {
+                    try { PostMessage(HWND_BROADCAST, WM_CLEARWIN_RESTORE, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    System.Threading.Thread.Sleep(800);
                     uint targetPid;
                     uint winThread = GetWindowThreadProcessId(hWnd, out targetPid);
                     uint curThread = GetCurrentThreadId();
@@ -326,6 +353,7 @@ namespace ClearWin
                     ShowWindow(hWnd, SW_RESTORE);
                     SetForegroundWindow(hWnd);
                     try { AttachThreadInput(curThread, winThread, false); } catch { }
+                    CWLog.Info("Program.SingleInstance", "Restored existing window HWND=" + hWnd + " (PID " + targetPid + ").");
                     return true;
                 }
 

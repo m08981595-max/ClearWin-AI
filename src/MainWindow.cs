@@ -152,6 +152,7 @@ namespace ClearWin
         private StackPanel _aiProcessPanel;
         private bool _aiMonitorEnabled = true;
         private object _trayIcon;
+        private static System.Threading.EventWaitHandle _restoreEvent;
         private bool _minimizeToTray = false;
         private bool _startWithWindows = false;
         private bool _gameGpuPower = true;
@@ -471,12 +472,19 @@ namespace ClearWin
                     MinimizeMemory();
                     if (_minimizeToTray)
                     {
+                        // The tray icon is the only way back: create it even if the
+                        // app entered safe mode or the setting was just enabled.
+                        if (_trayIcon == null) InitTrayIcon();
                         Hide();
                         ShowInTaskbar = false;
+                        CWLog.Info("MainWindow.Tray", "Window minimized to tray (icon=" + (_trayIcon != null) + ").");
                     }
                 }
             };
-            if (!Program.IsSafeStartup) InitTrayIcon();
+            // Safe mode must not remove the tray icon: without it a minimized
+            // window cannot be restored at all.
+            InitTrayIcon();
+            StartRestoreEventListener();
 
             LoadOverlaySettings();
             LoadColorSetting();
@@ -636,18 +644,54 @@ namespace ClearWin
             };
         }
 
+        /// <summary>
+        /// Listens for a second launch asking this instance to restore its window.
+        /// Uses a named event instead of a window message so it also works while the
+        /// tray-only instance has no HWND yet.
+        /// </summary>
+        private void StartRestoreEventListener()
+        {
+            try
+            {
+                bool created;
+                _restoreEvent = new System.Threading.EventWaitHandle(false,
+                    System.Threading.EventResetMode.AutoReset, "ClearWin_Restore_Event", out created);
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    while (true)
+                    {
+                        try
+                        {
+                            if (!_restoreEvent.WaitOne()) continue;
+                            Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                CWLog.Info("MainWindow.Tray", "Restore event received.");
+                                ShowFromTray();
+                            }));
+                        }
+                        catch { System.Threading.Thread.Sleep(200); }
+                    }
+                });
+            }
+            catch (Exception ex) { CWLog.Error("MainWindow.Tray", ex); }
+        }
+
         internal void ShowFromTray()
         {
             try
             {
+                var helper = new System.Windows.Interop.WindowInteropHelper(this);
+                // A tray-only instance may not have an HWND yet (e.g. started with
+                // --tray before SourceInitialized). Force it before native calls.
+                if (helper.Handle == IntPtr.Zero) helper.EnsureHandle();
                 Show();
                 ShowInTaskbar = true;
                 WindowState = WindowState.Normal;
-                var helper = new System.Windows.Interop.WindowInteropHelper(this);
                 ShowWindow(helper.Handle, SW_RESTORE);
                 SetForegroundWindow(helper.Handle);
                 EnsureNormalWindowZOrder();
                 Activate();
+                CWLog.Info("MainWindow.Tray", "Window restored from tray/second launch (HWND=" + helper.Handle + ").");
             } catch (Exception ex37) { CWLog.Error("MainWindow", ex37); }
         }
 
@@ -689,14 +733,17 @@ namespace ClearWin
                 // 4. Temporarily activate Highest Performance Power Plan (CPU/GPU Performance Burst)
                 try
                 {
+                    var burstTimer = System.Diagnostics.Stopwatch.StartNew();
                     SmartAgent.ActivateHighestPerformancePowerPlan();
+                    burstTimer.Stop();
                     AiDecisionLogger.RecordDecision(
                         "BootPerformanceBurst",
                         "تسريع إقلاع واستقرار النظام: تم إطلاق أقصى طاقة للمعالج وكارت الشاشة مؤقتاً لتسريع إقلاع ويندوز والتخلص من بطء وتجميد بداية التشغيل.",
                         0.98,
                         "Startup",
                         "SUCCESS",
-                        "رفع تردد أنوية المعالج وإلغاء الركن وكبح تأخير الرندر في بداية تشغيل ويندوز لتسريع استقرار سطح المكتب."
+                        "رفع تردد أنوية المعالج وإلغاء الركن وكبح تأخير الرندر في بداية تشغيل ويندوز لتسريع استقرار سطح المكتب.",
+                        burstTimer.ElapsedMilliseconds, "live"
                     );
                 }
                 catch (Exception exPower) { CWLog.Error("BootStabilization.Power", exPower); }
@@ -756,14 +803,17 @@ namespace ClearWin
                     // If no game is running, smoothly transition back to Balanced to save power and keep temperatures cool
                     if (_agent == null || !_agent.IsGameRunning())
                     {
+                        var settleTimer = System.Diagnostics.Stopwatch.StartNew();
                         SmartAgent.RestoreBalancedOrPreviousPowerPlan();
+                        settleTimer.Stop();
                         AiDecisionLogger.RecordDecision(
                             "BootSettledBalanced",
                             "استقرار النظام بعد الإقلاع: تم الانتقال إلى وضع الموازنة الذكي وتبريد المعالج بعد اكتمال استقرار خدمات ويندوز بنجاح.",
                             0.95,
                             "PowerPlan",
                             "SUCCESS",
-                            "انتهاء نافذة تسريع الإقلاع واستقرار استهلاك المعالج، والعودة إلى التردد الديناميكي المتوازن."
+                            "انتهاء نافذة تسريع الإقلاع واستقرار استهلاك المعالج، والعودة إلى التردد الديناميكي المتوازن.",
+                            settleTimer.ElapsedMilliseconds, "live"
                         );
                         CWLog.Info("MainWindow.BootStabilization", "System stabilized post-boot; transitioned smoothly to Balanced power plan.");
                     }
@@ -840,6 +890,20 @@ namespace ClearWin
                     var itemsProp = menuType.GetProperty("Items");
                     var itemsColl = itemsProp.GetValue(menu, null);
                     var addM = itemsColl.GetType().GetMethod("Add", new[] { typeof(object) });
+                    if (addM == null)
+                    {
+                        foreach (var candidate in itemsColl.GetType().GetMethods())
+                        {
+                            if (candidate.Name != "Add") continue;
+                            var ps = candidate.GetParameters();
+                            if (ps.Length == 1 && ps[0].ParameterType.IsAssignableFrom(miType))
+                            {
+                                addM = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (addM == null) throw new InvalidOperationException("ToolStripItemCollection.Add method not found via reflection.");
                     var showItem = Activator.CreateInstance(miType, new object[] { "\u0625\u0638\u0647\u0627\u0631 ClearWin" });
                     miType.GetEvent("Click").AddEventHandler(showItem, new EventHandler((ts, te) => { Dispatcher.BeginInvoke(new Action(() => ShowFromTray())); }));
                     addM.Invoke(itemsColl, new[] { showItem });
@@ -867,9 +931,11 @@ namespace ClearWin
                     niType.GetProperty("ContextMenuStrip").SetValue(_trayNi, menu, null);
                 }
                 _trayIcon = _trayNi;
+                CWLog.Info("MainWindow.Tray", "Tray icon initialized with full context menu.");
             }
-            catch
+            catch (Exception exTray)
             {
+                CWLog.Warn("MainWindow.Tray", "Full tray menu failed, trying minimal icon: " + exTray.Message);
                 try
                 {
                     var wfAsm2 = System.Reflection.Assembly.Load("System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089");
@@ -893,7 +959,8 @@ namespace ClearWin
                     if (dc2 != null) dc2.AddEventHandler(_trayIcon, new EventHandler((ts, te) => { Dispatcher.BeginInvoke(new Action(() => ShowFromTray())); }));
                     var cl2 = niType2.GetEvent("Click");
                     if (cl2 != null) cl2.AddEventHandler(_trayIcon, new EventHandler((ts, te) => { Dispatcher.BeginInvoke(new Action(() => ShowFromTray())); }));
-                } catch (Exception ex41) { CWLog.Error("MainWindow", ex41); }
+                    CWLog.Info("MainWindow.Tray", "Minimal tray icon initialized.");
+                } catch (Exception ex41) { CWLog.Error("MainWindow.Tray", ex41); }
             }
         }
 

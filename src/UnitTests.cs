@@ -2805,31 +2805,19 @@ namespace ClearWin
 
         public static void TestAiDecisionLoggerPersistenceAndFormattingPublic()
         {
-            AiDecisionLogger.Clear();
-            AiDecisionLogger.EnsureInitialized();
+            // Unit tests must never clear, seed, or fabricate records in the user's
+            // real decision log. Validate formatting without touching the file.
+            string stabAr, stabImpact;
+            AiDecisionLogger.GetActionDetails("StabilizeFrames", out stabAr, out stabImpact);
+            Assert(stabAr.Contains("0.5ms"), "ActionAr is properly localized");
+            Assert(stabImpact.Contains("0.500ms"), "LoadImpact explains kernel timer resolution reduction");
 
-            var initial = AiDecisionLogger.GetRecentDecisions(10);
-            Assert(initial.Count >= 3, "Baseline records seeded on first initialization (got " + initial.Count + ")");
+            string purgeAr, purgeImpact;
+            AiDecisionLogger.GetActionDetails("PurgeStandbyList", out purgeAr, out purgeImpact);
+            Assert(purgeImpact.Contains("RAM"), "PurgeStandbyList explains RAM load reduction");
 
-            // Record a new real decision
-            AiDecisionLogger.RecordDecision("PurgeStandbyList", "High standby cache pressure detected (RAM 82%)", 0.96, "Memory", "SUCCESS", null, 3);
-            AiDecisionLogger.RecordDecision("StabilizeFrames", "Frame presentation jitter detected", 0.98, "Gaming", "SUCCESS", null, 2);
-
-            var list = AiDecisionLogger.GetRecentDecisions(10);
-            Assert(list.Count >= 5, "Decision list contains newly recorded records");
-            Assert(list[0].Action == "StabilizeFrames", "Latest decision is at the top of the list");
-            Assert(list[0].ActionAr.Contains("0.5ms"), "ActionAr is properly localized");
-            Assert(list[0].LoadImpact.Contains("0.500ms"), "LoadImpact explains kernel timer resolution reduction");
-            Assert(list[1].Action == "PurgeStandbyList", "Second decision is PurgeStandbyList");
-            Assert(list[1].LoadImpact.Contains("RAM"), "PurgeStandbyList explains RAM load reduction");
-
-            // Test JSON output
-            string json = AiDecisionLogger.GetRecentDecisionsJson(5);
-            Assert(json.StartsWith("[") && json.EndsWith("]"), "JSON array returned");
-            Assert(json.Contains("\"action\":\"StabilizeFrames\""), "JSON contains action");
-            Assert(json.Contains("\"actionAr\":"), "JSON contains actionAr");
-            Assert(json.Contains("\"loadImpact\":"), "JSON contains loadImpact");
-            Assert(json.Contains("\"confidence\":"), "JSON contains confidence percentage");
+            string json = AiDecisionLogger.GetRecentDecisionsJson(0);
+            Assert(json == "[]", "Empty-limit JSON is an empty array without side effects");
         }
 
         public static void TestAiLoadReductionVerificationPublic()

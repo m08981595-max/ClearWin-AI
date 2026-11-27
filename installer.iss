@@ -63,10 +63,22 @@ Source: "{#BuildDir}\Resources\WebUI\*"; DestDir: "{app}\Resources\WebUI"; Flags
 Source: "{#BuildDir}\Resources\tweaks\*"; DestDir: "{app}\Resources\tweaks"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Hybrid AI audited weights baseline
 Source: "{#BuildDir}\Resources\AI\*"; DestDir: "{app}\Resources\AI"; Flags: ignoreversion recursesubdirs createallsubdirs
+; WPF-UI 4.0.3 native assets (Mica / Acrylic) - required by MainWindow.NativeUI.cs
+Source: "{#BuildDir}\Wpf.Ui.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BuildDir}\Wpf.Ui.Abstractions.dll"; DestDir: "{app}"; Flags: ignoreversion
+; Background AgentHost (tray-only, no MainWindow at logon)
+Source: "{#BuildDir}\ClearWin.Background.dll"; DestDir: "{app}\AgentHost"; Flags: ignoreversion
+Source: "{#BuildDir}\AgentHost\AgentHost.exe"; DestDir: "{app}\AgentHost"; Flags: ignoreversion
+Source: "{#BuildDir}\AgentHost\AgentHost.exe.config"; DestDir: "{app}\AgentHost"; Flags: ignoreversion
+Source: "register-helper-task.ps1"; DestDir: "{app}"; Flags: ignoreversion
 ; Legal + post-install runtime check
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "runtime-check.ps1"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+; Silent tray agent at logon - same key managed by AgentHost's Startup checkbox.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ClearWinAgent"; ValueData: """{app}\AgentHost\AgentHost.exe"""; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\app.ico"
@@ -75,6 +87,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 Name: "{autodesktop}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\app.ico"
 
 [Run]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-helper-task.ps1"""; StatusMsg: "Registering ClearWin elevated helper task..."; Flags: waituntilterminated runhidden
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\runtime-check.ps1"""; StatusMsg: "Checking Microsoft Edge WebView2 Runtime..."; Flags: waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent; Check: IsWebView2Installed
 

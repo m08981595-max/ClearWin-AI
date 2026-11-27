@@ -305,6 +305,9 @@ namespace ClearWin.AdminHelper
                 case "ping":
                     return BuildSuccessResponse(reqId, "PONG", "ClearWin Admin Helper is connected and active.", null);
 
+                case "process.kill":
+                    return ExecuteElevatedKill(reqId, target);
+
                 case "session.shutdown":
                     return BuildSuccessResponse(reqId, "SHUTTING_DOWN", "Admin helper session closing gracefully.", null);
 
@@ -326,6 +329,92 @@ namespace ClearWin.AdminHelper
                 default:
                     return BuildErrorResponse(reqId, "POLICY_VIOLATION_UNKNOWN_ACTION",
                         "Action '" + actionId + "' is not approved in the Admin Helper privileged allowlist.");
+            }
+        }
+
+        /// <summary>
+        /// Kill relays are only reachable after a successful token handshake (enforced
+        /// by RunIpcServer before the command loop). Additional in-process gates:
+        /// numeric PID, critical system process blocklist, self-kill protection.
+        /// </summary>
+        private static string ExecuteElevatedKill(string reqId, string target)
+        {
+            if (string.IsNullOrEmpty(target) || !Regex.IsMatch(target, @"^\d{1,10}$"))
+            {
+                return BuildErrorResponse(reqId, "INVALID_PID", "process.kill target must be a numeric process id.");
+            }
+
+            int pid;
+            if (!int.TryParse(target, out pid) || pid <= 4)
+            {
+                return BuildErrorResponse(reqId, "INVALID_PID", "Process id out of permitted range.");
+            }
+
+            if (pid == Process.GetCurrentProcess().Id)
+            {
+                return BuildErrorResponse(reqId, "SELF_KILL_BLOCKED", "The Helper refuses to terminate itself.");
+            }
+
+            string name;
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    name = p.ProcessName;
+                }
+            }
+            catch (ArgumentException)
+            {
+                return BuildErrorResponse(reqId, "PROCESS_NOT_FOUND", "No running process with id " + pid + ".");
+            }
+            catch (Exception ex)
+            {
+                return BuildErrorResponse(reqId, "PROCESS_QUERY_FAILED", ex.Message);
+            }
+
+            // Critical-process blocklist mirrors the engine's own protected set.
+            string lower = (name ?? string.Empty).ToLowerInvariant();
+            if (lower == "system" || lower == "idle" || lower == "memcompression" ||
+                lower == "svchost" || lower == "lsass" || lower == "winlogon" ||
+                lower == "csrss" || lower == "smss" || lower == "services" ||
+                lower == "wininit" || lower == "dwm" || lower == "explorer" ||
+                lower == "msmpeng" || lower == "clearwin.adminhelper")
+            {
+                return BuildErrorResponse(reqId, "PROTECTED_PROCESS",
+                    "Process '" + name + "' is on the Helper's protected blocklist and cannot be killed.");
+            }
+
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    p.Kill();
+                    if (!p.WaitForExit(3000))
+                    {
+                        return BuildErrorResponse(reqId, "KILL_TIMEOUT",
+                            "Kill signal sent but process '" + name + "' did not exit within 3s.");
+                    }
+                }
+                return BuildSuccessResponse(reqId, "KILLED",
+                    "Process '" + name + "' (pid " + pid + ") terminated with elevated privileges.", null);
+            }
+            catch (AggregateException)
+            {
+                // Kill() aggregates the child exit race; re-check whether the process is gone.
+                try
+                {
+                    using (Process check = Process.GetProcessById(pid)) { }
+                    return BuildErrorResponse(reqId, "KILL_FAILED", "Process '" + name + "' survived the kill signal.");
+                }
+                catch
+                {
+                    return BuildSuccessResponse(reqId, "KILLED",
+                        "Process '" + name + "' (pid " + pid + ") is gone after kill.", null);
+                }
+            }
+            catch (Exception ex)
+            {
+                return BuildErrorResponse(reqId, "KILL_FAILED", ex.Message);
             }
         }
 

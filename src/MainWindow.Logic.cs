@@ -2360,7 +2360,7 @@ namespace ClearWin
             {
                 if (!string.IsNullOrEmpty(_gameModePrevPlanGuid) || hasJournal)
                 {
-                    if (!SmartAgent.RestoreBalancedOrPreviousPowerPlan(_gameModePrevPlanGuid)) restored = false;
+                    if (!SmartAgent.RestoreBalancedOrPreviousPowerPlan(_gameModePrevPlanGuid, fromGameExit: true)) restored = false;
                     else _gameModePrevPlanGuid = null;
                 }
                 if (hasParking && !RestoreCoreParking()) restored = false;
