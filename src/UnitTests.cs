@@ -4546,6 +4546,9 @@ namespace ClearWin
         /// The full loop must actually write a file. A pure-math probe that
         /// never produces data would let the training stage fail silently
         /// weeks later.
+        ///
+        /// The pre phase comes from the rolling ring, so the sampler must run
+        /// long enough to fill it before a window can open.
         /// </summary>
         public static void TestOutcomeProbeEndToEndWritesRecordPublic()
         {
@@ -4553,10 +4556,17 @@ namespace ClearWin
             try
             {
                 OutcomeProbe.Enabled = true;
-                string id = OutcomeProbe.BeginAction("e2e-decision", "ProbeSelfTest", 1200, 1200);
-                Assert(!string.IsNullOrEmpty(id), "BeginAction must return a window id");
-                Thread.Sleep(900);
-                OutcomeProbe.MarkActionApplied(id);
+
+                // Prime the ring and let the quiet period elapse.
+                string id = OutcomeProbe.BeginAction("e2e-decision", "ProbeSelfTest", 3000, 1500);
+                var primeDeadline = DateTime.UtcNow.AddSeconds(20);
+                while (id == null && DateTime.UtcNow < primeDeadline)
+                {
+                    Thread.Sleep(500);
+                    id = OutcomeProbe.BeginAction("e2e-decision", "ProbeSelfTest", 3000, 1500);
+                }
+                Assert(!string.IsNullOrEmpty(id),
+                    "BeginAction must open a window once the ring holds a quiet pre span");
 
                 string path = Path.Combine(
                     Environment.GetEnvironmentVariable("CLEARWIN_TEST_DATA_DIR") ?? Path.GetTempPath(),
@@ -4576,6 +4586,39 @@ namespace ClearWin
             }
         }
 
+        /// <summary>
+        /// A window must be refused while another is running, and while the
+        /// machine has not been quiet for a full pre span. Overlapping windows
+        /// would attribute one action's effect to another.
+        /// </summary>
+        public static void TestOutcomeProbeRefusesContaminatedWindowsPublic()
+        {
+            bool prev = OutcomeProbe.Enabled;
+            try
+            {
+                OutcomeProbe.Enabled = true;
+
+                string first = null;
+                var deadline = DateTime.UtcNow.AddSeconds(20);
+                while (first == null && DateTime.UtcNow < deadline)
+                {
+                    Thread.Sleep(500);
+                    first = OutcomeProbe.BeginAction("w1", "First", 3000, 6000);
+                }
+                Assert(first != null, "First window must open once the ring is primed");
+
+                // A second window while the first is measuring must be refused.
+                string second = OutcomeProbe.BeginAction("w2", "Second", 3000, 1500);
+                Assert(second == null, "A second window must be refused while one is measuring");
+                Assert(OutcomeProbe.IsMeasuring, "The probe reports that it is measuring");
+            }
+            finally
+            {
+                OutcomeProbe.Enabled = prev;
+                OutcomeProbe.Shutdown();
+            }
+        }
+
         private static bool FileContains(string path, string needle)
         {
             try
@@ -4585,6 +4628,157 @@ namespace ClearWin
                 return all.IndexOf(needle, StringComparison.Ordinal) >= 0;
             }
             catch { return false; }
+        }
+
+        /// <summary>
+        /// The feature vector must record what the engine actually measures and
+        /// leave unmeasured slots empty. A zero would be indistinguishable from
+        /// a real measurement and would poison the training set.
+        /// </summary>
+        public static void TestDecisionFeaturesHonestNullsPublic()
+        {
+            var st = new SystemState
+            {
+                CpuUsage = 42.0,
+                RamUsage = 61.5,
+                GpuUsage = 12.0,
+                DiskUsage = 7.0,
+                CpuTemp = 0.0,          // no thermal sensor on this machine
+                IsGame = true,
+                ProcessCount = 231,
+                Fps = 0.0,              // window hidden: frame data not reliable
+                FrameTimeMs = 0.0
+            };
+            var probe = OutcomeProbe.MetricSnapshot.Empty();
+            probe.V[OutcomeProbe.M_AVAIL_RAM_MB] = 8192;
+            probe.Has[OutcomeProbe.M_AVAIL_RAM_MB] = true;
+
+            // Frame telemetry unreliable: FPS and frame time must NOT be recorded.
+            var f = DecisionFeatures.Build(st, probe, false);
+
+            Assert(f.Has[DecisionFeatures.F_CPU_PCT], "CPU is recorded");
+            Assert(f.Has[DecisionFeatures.F_RAM_PCT], "RAM is recorded");
+            Assert(f.Has[DecisionFeatures.F_AVAIL_RAM_MB], "Probe-backed RAM is recorded");
+            Assert(f.Has[DecisionFeatures.F_IS_GAME], "Game flag is recorded");
+            Assert(!f.Has[DecisionFeatures.F_FRAME_MS], "Unreliable frame time must not be recorded");
+            Assert(!f.Has[DecisionFeatures.F_FPS], "Unreliable FPS must not be recorded");
+            Assert(!f.Has[DecisionFeatures.F_CPU_TEMP_C], "A zero temperature must not be recorded as a measurement");
+            Assert(!f.Has[DecisionFeatures.F_COMMIT_PCT], "A metric the probe did not measure stays empty");
+
+            string json = f.ToJsonArray();
+            Assert(json.Contains("null"), "Unmeasured features serialise as null");
+            Assert(!json.Contains("NaN"), "No NaN may reach the feature vector");
+
+            // With reliable frame data the same slots become measurements.
+            st.Fps = 143.0;
+            st.FrameTimeMs = 6.99;
+            var g = DecisionFeatures.Build(st, probe, true);
+            Assert(g.Has[DecisionFeatures.F_FRAME_MS], "Reliable frame time is recorded");
+            Assert(g.Has[DecisionFeatures.F_FPS], "Reliable FPS is recorded");
+        }
+
+        /// <summary>
+        /// The feature order is a contract between the engine and the trainer.
+        /// If it changes silently, a trained policy would be applied to the
+        /// wrong inputs — the exact failure that let a mismatched weight file
+        /// pass a shape-only audit.
+        /// </summary>
+        public static void TestDecisionFeaturesOrderIsStablePublic()
+        {
+            Assert(DecisionFeatures.Order.Length == DecisionFeatures.COUNT,
+                "The declared order must name every feature slot");
+            Assert(DecisionFeatures.Order[DecisionFeatures.F_CPU_PCT] == "cpu_pct", "Slot 0 is cpu_pct");
+            Assert(DecisionFeatures.Order[DecisionFeatures.F_AVAIL_RAM_MB] == "avail_ram_mb", "Slot 5 is avail_ram_mb");
+            Assert(DecisionFeatures.Order[DecisionFeatures.F_PROCESS_COUNT] == "process_count", "Last slot is process_count");
+            Assert(DecisionFeatures.Scale == "raw", "The declared scale is raw units");
+
+            for (int i = 0; i < DecisionFeatures.Order.Length; i++)
+            {
+                Assert(!string.IsNullOrEmpty(DecisionFeatures.Order[i]), "Slot " + i + " must be named");
+                for (int j = i + 1; j < DecisionFeatures.Order.Length; j++)
+                    Assert(DecisionFeatures.Order[i] != DecisionFeatures.Order[j],
+                        "Duplicate feature name: " + DecisionFeatures.Order[i]);
+            }
+        }
+
+        /// <summary>
+        /// With no policy file the evaluator must still record the features and
+        /// the action the rules took, and must report the policy action as
+        /// absent rather than inventing one.
+        /// </summary>
+        public static void TestShadowEvaluatorRecordsWithoutPolicyPublic()
+        {
+            ShadowEvaluator.Reset();
+            var f = new DecisionFeatures();
+            f.V[DecisionFeatures.F_CPU_PCT] = 55;
+            f.Has[DecisionFeatures.F_CPU_PCT] = true;
+
+            long before = ShadowEvaluator.Records;
+            ShadowEvaluator.Observe("no-policy-decision", "AggressiveClean", f);
+
+            Assert(ShadowEvaluator.Records == before + 1, "The record must be written even with no policy");
+            Assert(!ShadowEvaluator.HasPolicy, "No policy file exists, so none may be reported");
+            Assert(!string.IsNullOrEmpty(ShadowEvaluator.RejectReason), "The reason for having no policy must be stated");
+
+            string path = Path.Combine(
+                Environment.GetEnvironmentVariable("CLEARWIN_TEST_DATA_DIR") ?? Path.GetTempPath(),
+                "shadow", "shadow.jsonl");
+            Assert(File.Exists(path), "shadow.jsonl must be created");
+            string line = File.ReadAllText(path);
+            Assert(line.Contains("\"actual_action\":\"AggressiveClean\""), "The action the rules took is recorded");
+            Assert(line.Contains("\"policy_action\":null"), "A missing policy must serialise as null");
+            Assert(line.Contains("\"feature_order\":"), "The feature order travels with the record");
+            Assert(line.Contains("\"features\":["), "The feature vector is recorded");
+        }
+
+        /// <summary>
+        /// A policy whose declared feature order or scale differs from
+        /// DecisionFeatures must be refused. Scoring it anyway would apply
+        /// trained weights to the wrong inputs.
+        /// </summary>
+        public static void TestShadowEvaluatorRejectsWrongMappingPublic()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "ClearWinShadowTest", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                // Right shape, wrong order: the trainer's old 0..1 vector.
+                string wrong = "{\"version\":\"bad\",\"feature_order\":\"ram_pct,commit_pct,cpu_pct,idle_min,bloat_ratio,crit_flag,disk_feature,trim_cooldown,aspm_hazard\",\"feature_scale\":\"0..1\",\"actions\":\"A,B\",\"weights\":[[1,2,3,4,5,6,7,8,9],[1,2,3,4,5,6,7,8,9]],\"biases\":[0,0]}";
+                string p = Path.Combine(dir, "policy_shadow.json");
+                File.WriteAllText(p, wrong);
+
+                ShadowEvaluator.Reset();
+                // Point the loader at this file by copying it into the
+                // base-directory Resources/AI location used at runtime.
+                string target = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "AI", "policy_shadow.json");
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                bool hadExisting = File.Exists(target);
+                string backup = target + ".testbak";
+                if (hadExisting) File.Copy(target, backup, true);
+                try
+                {
+                    File.Copy(p, target, true);
+                    ShadowEvaluator.Reset();
+                    ShadowEvaluator.EnsureLoaded();
+                    Assert(!ShadowEvaluator.HasPolicy, "A policy with a different feature space must be refused");
+                    Assert(ShadowEvaluator.RejectReason.Contains("feature_order"),
+                        "The rejection must name the mapping as the cause (got: " + ShadowEvaluator.RejectReason + ")");
+
+                    double[] scores;
+                    Assert(ShadowEvaluator.Predict(new DecisionFeatures(), out scores) == null,
+                        "A refused policy must never produce an action");
+                }
+                finally
+                {
+                    try { File.Delete(target); } catch { }
+                    if (hadExisting) { try { File.Copy(backup, target, true); File.Delete(backup); } catch { } }
+                }
+            }
+            finally
+            {
+                ShadowEvaluator.Reset();
+                try { Directory.Delete(dir, true); } catch { }
+            }
         }
 
         // --- helpers ------------------------------------------------------

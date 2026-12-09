@@ -116,8 +116,9 @@ namespace ClearWin
         private const int SAMPLE_INTERVAL_MS = 500;
         private const int DEFAULT_PRE_MS = 15000;
         private const int DEFAULT_POST_MS = 30000;
-        private const int AWAIT_ACTION_TIMEOUT_MS = 20000;
-        private const int MAX_ACTIVE_WINDOWS = 8;
+        // A pre window too short to hold this many samples cannot produce a
+        // stable median, so it is refused outright rather than measured badly.
+        private const int MIN_PRE_SAMPLES = 5;
         private const int MAX_SAMPLES_PER_PHASE = 400;
         private const int BASELINE_CONTROL_COUNT = 15;
         private const long MAX_FILE_BYTES = 5L * 1024 * 1024;
@@ -523,9 +524,16 @@ namespace ClearWin
 
         // =================================================================
         // Window machinery
+        //
+        // A window cannot ask for a "before" measurement after the action has
+        // already run. Instead the sampler keeps a continuous rolling ring of
+        // recent samples, and a window takes its pre phase from that ring. The
+        // ring is only valid if the machine was quiet for the whole pre span,
+        // so each window records _quietSinceUtc: a window may only start when
+        // no other window is active AND the ring covers a full quiet pre span.
+        // Anything else would attribute another action's effect to this one,
+        // so the window is refused rather than measured badly.
         // =================================================================
-
-        private enum Phase { Pre, AwaitingAction, Post, Done }
 
         private sealed class Window
         {
@@ -533,19 +541,20 @@ namespace ClearWin
             public string Kind;
             public string Action;
             public string DecisionId;
-            public int PreMs;
             public int PostMs;
-            public Phase State;
             public DateTime PhaseStart;
-            public DateTime CreatedUtc;
-            public bool ActionMarked;
             public List<MetricSnapshot> Pre = new List<MetricSnapshot>();
             public List<MetricSnapshot> Post = new List<MetricSnapshot>();
         }
 
+        private const int RING_CAPACITY = 96; // 48 s at 500 ms
+        private const int MAX_ACTIVE_WINDOWS = 1;
+
         private static readonly object _lock = new object();
         private static readonly List<Window> _windows = new List<Window>();
         private static readonly List<OutcomeRecord> _recentControls = new List<OutcomeRecord>();
+        private static readonly Queue<MetricSnapshot> _ring = new Queue<MetricSnapshot>(RING_CAPACITY);
+        private static DateTime _quietSinceUtc = DateTime.UtcNow;
         private static Thread _sampler;
         private static volatile bool _stop;
         private static volatile bool _enabled = true;
@@ -558,6 +567,12 @@ namespace ClearWin
         {
             get { return _enabled; }
             set { _enabled = value; }
+        }
+
+        /// <summary>True when a measurement window is currently running.</summary>
+        public static bool IsMeasuring
+        {
+            get { lock (_lock) return _windows.Count > 0; }
         }
 
         private static string FilePath()
@@ -579,10 +594,11 @@ namespace ClearWin
         }
 
         /// <summary>
-        /// Starts a measurement window for an action that is about to run.
-        /// Call MarkActionApplied(id) once the action has executed; the probe
-        /// then measures the post window. Returns the window id, or null when
-        /// the probe is disabled or the window table is full.
+        /// Starts measuring an action that has just been executed. The pre
+        /// phase is taken from the rolling ring, so it reflects the machine
+        /// immediately before the action. Returns the window id, or null when
+        /// the probe is disabled, a window is already running, or the ring
+        /// does not cover a full quiet pre span.
         /// </summary>
         public static string BeginAction(string decisionId, string action, int preMs = DEFAULT_PRE_MS, int postMs = DEFAULT_POST_MS)
         {
@@ -607,17 +623,36 @@ namespace ClearWin
                 lock (_lock)
                 {
                     if (_windows.Count >= MAX_ACTIVE_WINDOWS) return null;
+
+                    DateTime now = DateTime.UtcNow;
+                    if (preMs <= 0) preMs = DEFAULT_PRE_MS;
+                    if (postMs <= 0) postMs = DEFAULT_POST_MS;
+
+                    // Too short to yield a stable median at the sampling rate.
+                    if (preMs < MIN_PRE_SAMPLES * SAMPLE_INTERVAL_MS) return null;
+
+                    // The pre span must be entirely quiet. If the previous
+                    // window ended inside it, this measurement would blend two
+                    // actions and must be refused.
+                    if ((now - _quietSinceUtc).TotalMilliseconds < preMs) return null;
+
+                    DateTime cutoff = now.AddMilliseconds(-preMs);
+                    var pre = new List<MetricSnapshot>();
+                    foreach (var s in _ring)
+                        if (s.Utc >= cutoff) pre.Add(s);
+
+                    // Need enough samples for a stable median.
+                    if (pre.Count < MIN_PRE_SAMPLES) return null;
+
                     var w = new Window
                     {
                         Id = Guid.NewGuid().ToString("N"),
                         Kind = kind,
                         Action = action ?? "",
                         DecisionId = decisionId ?? "",
-                        PreMs = preMs > 0 ? preMs : DEFAULT_PRE_MS,
-                        PostMs = postMs > 0 ? postMs : DEFAULT_POST_MS,
-                        State = Phase.Pre,
-                        PhaseStart = DateTime.UtcNow,
-                        CreatedUtc = DateTime.UtcNow
+                        PostMs = postMs,
+                        PhaseStart = now,
+                        Pre = pre
                     };
                     _windows.Add(w);
                     return w.Id;
@@ -626,15 +661,13 @@ namespace ClearWin
             catch { return null; }
         }
 
-        /// <summary>Signals that the action under measurement has executed.</summary>
+        /// <summary>
+        /// Kept for callers that mark an action after starting a window. With
+        /// the rolling-ring design the action has already run when the window
+        /// opens, so this is a no-op retained for API stability.
+        /// </summary>
         public static void MarkActionApplied(string windowId)
         {
-            if (string.IsNullOrEmpty(windowId)) return;
-            lock (_lock)
-            {
-                for (int i = 0; i < _windows.Count; i++)
-                    if (_windows[i].Id == windowId) { _windows[i].ActionMarked = true; return; }
-            }
         }
 
         private static void SamplerLoop()
@@ -651,41 +684,18 @@ namespace ClearWin
 
                     lock (_lock)
                     {
+                        if (_ring.Count >= RING_CAPACITY) _ring.Dequeue();
+                        _ring.Enqueue(snap);
+
                         for (int i = _windows.Count - 1; i >= 0; i--)
                         {
                             var w = _windows[i];
                             double elapsed = (DateTime.UtcNow - w.PhaseStart).TotalMilliseconds;
-
-                            if (w.State == Phase.Pre)
+                            if (w.Post.Count < MAX_SAMPLES_PER_PHASE) w.Post.Add(snap);
+                            if (elapsed >= w.PostMs)
                             {
-                                if (w.Pre.Count < MAX_SAMPLES_PER_PHASE) w.Pre.Add(snap);
-                                if (elapsed >= w.PreMs)
-                                {
-                                    if (w.Kind == "control") { w.State = Phase.Post; w.PhaseStart = DateTime.UtcNow; }
-                                    else { w.State = Phase.AwaitingAction; w.PhaseStart = DateTime.UtcNow; }
-                                }
-                            }
-                            else if (w.State == Phase.AwaitingAction)
-                            {
-                                if (w.ActionMarked) { w.State = Phase.Post; w.PhaseStart = DateTime.UtcNow; }
-                                else if (elapsed >= AWAIT_ACTION_TIMEOUT_MS)
-                                {
-                                    // The action never reported back. Drop the
-                                    // window rather than attribute an unrelated
-                                    // change to it.
-                                    _windows.RemoveAt(i);
-                                    CWLog.Warn("OutcomeProbe", "Dropped window for '" + w.Action + "': action never marked applied.");
-                                }
-                            }
-                            else if (w.State == Phase.Post)
-                            {
-                                if (w.Post.Count < MAX_SAMPLES_PER_PHASE) w.Post.Add(snap);
-                                if (elapsed >= w.PostMs)
-                                {
-                                    w.State = Phase.Done;
-                                    _windows.RemoveAt(i);
-                                    finished.Add(w);
-                                }
+                                _windows.RemoveAt(i);
+                                finished.Add(w);
                             }
                         }
                     }
@@ -716,6 +726,8 @@ namespace ClearWin
                         while (_recentControls.Count > BASELINE_CONTROL_COUNT)
                             _recentControls.RemoveAt(0);
                     }
+                    // The machine is only quiet again once this window closed.
+                    _quietSinceUtc = DateTime.UtcNow;
                 }
 
                 Append(rec);
@@ -760,7 +772,12 @@ namespace ClearWin
         public static void Shutdown()
         {
             _stop = true;
-            lock (_lock) { _windows.Clear(); }
+            lock (_lock)
+            {
+                _windows.Clear();
+                _ring.Clear();
+                _quietSinceUtc = DateTime.UtcNow;
+            }
             var t = _sampler;
             _sampler = null;
             if (t != null && t.IsAlive)

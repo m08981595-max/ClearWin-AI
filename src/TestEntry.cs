@@ -212,6 +212,11 @@ namespace ClearWin
             Run("Outcome: Reward Bounds & Confidence", UnitTests.TestOutcomeProbeRewardBoundsAndConfidencePublic);
             Run("Outcome: Record Serialisation", UnitTests.TestOutcomeProbeSerialisationPublic);
             Run("Outcome: End-to-End Writes Record", UnitTests.TestOutcomeProbeEndToEndWritesRecordPublic);
+            Run("Outcome: Refuses Contaminated Windows", UnitTests.TestOutcomeProbeRefusesContaminatedWindowsPublic);
+            Run("Shadow: Features Keep Honest Nulls", UnitTests.TestDecisionFeaturesHonestNullsPublic);
+            Run("Shadow: Feature Order Is Stable", UnitTests.TestDecisionFeaturesOrderIsStablePublic);
+            Run("Shadow: Records Without A Policy", UnitTests.TestShadowEvaluatorRecordsWithoutPolicyPublic);
+            Run("Shadow: Rejects Wrong Feature Mapping", UnitTests.TestShadowEvaluatorRejectsWrongMappingPublic);
 
             _sw.Stop();
             Console.WriteLine();

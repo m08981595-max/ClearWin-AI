@@ -3559,6 +3559,22 @@ namespace ClearWin
             if (_currentTickActions.Count > 0)
                 EnqueueOutcomeBatch(_currentTickActions, snapCpu, snapRam, snapTemp, snapFps, snapMode);
             _currentTickActions.Clear();
+
+            // A tick that executed nothing is the only chance to observe the
+            // machine drifting on its own. Without control windows the reward
+            // cannot tell an action's effect from natural drift, so the drift
+            // baseline would never be built. BeginControl refuses when another
+            // window is running or the machine has not been quiet long enough.
+            try
+            {
+                if (_budgetUsed == 0 && !SmartAgent.DisableRealExecution)
+                    OutcomeProbe.BeginControl();
+            }
+            catch (Exception ex)
+            {
+                CWLog.Error("SmartAgent.ControlWindow", ex);
+            }
+
             // Save unused budget as carry-over for next tick
             int unused = effectiveBudget - _budgetUsed;
             if (unused > 0) _budgetCarryOver = Math.Min(MAX_CARRY_OVER, unused);
@@ -3930,7 +3946,70 @@ namespace ClearWin
         // path already holds _decisionLock, so this is a reentrant acquire there.
         private void ExecuteDecision(AgentDecision d)
         {
-            lock (_decisionLock) { ExecuteDecisionCore(d); }
+            // Observation only: capture the state the rules saw, record what a
+            // policy would have chosen, and open a measurement window whose
+            // pre phase comes from the rolling ring. None of this changes what
+            // ExecuteDecisionCore does.
+            ObserveBeforeExecution(d);
+            try
+            {
+                lock (_decisionLock) { ExecuteDecisionCore(d); }
+            }
+            finally
+            {
+                ObserveAfterExecution(d);
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // Shadow + measurement instrumentation.
+        //
+        // Every executed decision is one (state, action, outcome) triple. The
+        // state is DecisionFeatures, the action is what the rules chose, the
+        // outcome is measured later by OutcomeProbe. ShadowEvaluator records
+        // the state and the action immediately, plus what a policy would have
+        // picked once one exists.
+        //
+        // The probe refuses a window when another is running or when the
+        // machine has not been quiet for a full pre span, so most ticks are
+        // simply not measured. That is the intended behaviour: a small number
+        // of clean measurements beats a large number of confounded ones.
+        // -------------------------------------------------------------------
+        private void ObserveBeforeExecution(AgentDecision d)
+        {
+            if (d == null) return;
+            try
+            {
+                if (SmartAgent.DisableRealExecution) return;
+
+                var probe = OutcomeProbe.Capture();
+                var f = DecisionFeatures.Build(_currentState, probe, _frameDataReliable);
+
+                string decisionId = Guid.NewGuid().ToString("N");
+                d.ShadowId = decisionId;
+                ShadowEvaluator.Observe(decisionId, d.Action, f);
+
+                // The pre phase is taken from the probe's rolling ring, so the
+                // action has already happened by the time this runs. The probe
+                // returns null when it cannot produce a clean window.
+                d.OutcomeWindowId = OutcomeProbe.BeginAction(decisionId, d.Action);
+            }
+            catch (Exception ex)
+            {
+                CWLog.Error("SmartAgent.ObserveBefore", ex);
+            }
+        }
+
+        private void ObserveAfterExecution(AgentDecision d)
+        {
+            if (d == null) return;
+            try
+            {
+                // No-op under the rolling-ring design; kept so a caller that
+                // wants to signal completion still has a place to do it.
+                OutcomeProbe.MarkActionApplied(d.OutcomeWindowId);
+            }
+            catch { }
         }
 
         private void ExecuteDecisionCore(AgentDecision d)

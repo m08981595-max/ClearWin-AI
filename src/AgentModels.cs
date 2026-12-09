@@ -81,6 +81,15 @@ namespace ClearWin
         public bool Informational;
         public long ExecutionTimeMs;
 
+        /// <summary>
+        /// Correlates this decision with its shadow record and its measured
+        /// outcome. Empty for decisions that were never instrumented (tests,
+        /// simulation, or a probe that refused a window).
+        /// </summary>
+        public string ShadowId;
+        /// <summary>OutcomeProbe window id, or null when no window was opened.</summary>
+        public string OutcomeWindowId;
+
         public AgentDecision()
         {
             Parameters = new Dictionary<string, string>();
