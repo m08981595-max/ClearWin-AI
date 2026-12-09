@@ -14,6 +14,13 @@
     <StartupObject>ClearWin.TestRunner</StartupObject>
     <LangVersion>7.3</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
+    <!-- CWLog exposes its de-dup accounting hooks (DiagnosticWriteCalls,
+         DiagnosticEvictions, DiagnosticResets, DiagnosticLastSwallowed,
+         DiagnosticDumpKeys) only under #if DEBUG, and UnitTests.cs asserts on
+         them. Without DEBUG defined here the test project failed to compile in
+         Release with 10 x CS0117. The shipping app never defines it, so the
+         hooks stay out of ClearWin.exe. -->
+    <DefineConstants>$(DefineConstants);DEBUG</DefineConstants>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>

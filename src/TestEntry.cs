@@ -27,7 +27,7 @@ namespace ClearWin
             Environment.SetEnvironmentVariable("CLEARWIN_TEST_MODE", "1");
             Environment.SetEnvironmentVariable("CLEARWIN_TEST_DATA_DIR", sandbox);
             Console.WriteLine("╔══════════════════════════════════════╗");
-            Console.WriteLine("║       ClearWin Unit Tests v2.6      ║");
+            Console.WriteLine("║       ClearWin Unit Tests v2.7.7    ║");
             Console.WriteLine("╚══════════════════════════════════════╝");
             Console.WriteLine();
             _sw.Start();

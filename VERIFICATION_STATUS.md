@@ -53,13 +53,16 @@ Positive controls that **do** exist in code (`SOURCE-CONFIRMED`, not a substitut
 
 ---
 
-## 4. Testing and validation — PARTIAL, NO NEW PASS RATE CLAIMED
+## 4. Testing and validation — 173/173 PASSED (`MEASURED`, 2026-12-09)
 
-- **Test registration:** `src/TestEntry.cs` contains **173 `Run("...")` registrations** (137 `Test...Public` methods in `UnitTests.cs`, 32 in `OptimizationAITest.cs`). Counted from source (`SOURCE-CONFIRMED`). **The suite was not executed in this review**, so no "173/173 passed" claim is made here (`UNVERIFIED`).
+- **Test registration:** `src/TestEntry.cs` contains **173 `Run("...")` registrations** (137 `Test...Public` methods in `UnitTests.cs`, 32 in `OptimizationAITest.cs`). Counted from source (`SOURCE-CONFIRMED`).
+- **Execution (`MEASURED`, 2026-12-09):** `dotnet build ClearWin.sln -c Release` → **0 warnings, 0 errors** across all 5 projects. `bin/tests/Release/ClearWinTests.exe` → **173 passed, 0 failed, 173 total, 93855 ms, exit code 0**. Raw output: `reports/TEST_BASELINE_2026-12-09.log`.
+- This is the first actual run recorded in this repository. Every earlier "173/173" claim in README, MEMORY and CHANGELOG was unbacked; the numbers 127 / 158 / 171 in older documents refer to other points in time and are not comparable.
+- **Build fix required to reach this result:** `ClearWin.Tests.csproj` did not define `DEBUG`, so `CWLog`'s de-dup accounting hooks (guarded by `#if DEBUG`) were absent and the test project failed with 10 x `CS0117`. `DEBUG` is now defined **for the test project only**; `ClearWin.exe` still ships without the hooks.
+- **Isolation:** the run wrote to a `%TEMP%\ClearWinTests\<pid>` sandbox via `TestSandbox.DataRoot`, with `SmartAgent.DisableRealExecution = true` and `CLEARWIN_TEST_REG_PREFIX=SOFTWARE\ClearWin\TestSandbox`. No live system state was touched.
 - **Tweaks:** 27 tweak folders exist. **4 of 27 require VM validation** before production use and remain locked as `NOT TESTED`:
   `disable-dynamic-ticking`, `disable-hpet`, `optimize-network-settings`, `set-services-to-manual`.
 - **Model:** fresh installs require injection of a pre-trained **`ml_nn_v2.dat`**. That file is **absent from the repository** (`SOURCE-CONFIRMED` by full-tree search). `Resources/AI/ai_baseline.json` is the hybrid weight baseline, **not** a trained `ml_nn_v2.dat`; without the trained checkpoint, cold-start neural behaviour is not production-validated.
-- Historical numbers **127 / 158 / 173** in older documents refer to different earlier points in time and are not a single agreed current result.
 
 ---
 
