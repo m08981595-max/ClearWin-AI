@@ -3594,6 +3594,9 @@ function updateAiDisplay(d){
  if(d.activeModels !== undefined){
   const el = $('#aiActiveModels'); if(el) el.textContent = d.activeModels + ' / 7';
  }
+ if(d.measuredImpact !== undefined){
+  measuredImpact = d.measuredImpact || {};
+ }
  if(Array.isArray(d.recentDecisions)){
   renderAiDecisions(d.recentDecisions);
  }
@@ -3611,6 +3614,67 @@ function renderAiDecisions(decisions){
   return;
  }
  host.innerHTML = currentAiDecisions.map(renderAiDecisionCard).join('');
+}
+
+// Measured impact, aggregated by OutcomeProbe from outcomes.jsonl. An action
+// that is not in this map has no usable measurement yet, and the card says so
+// instead of repeating the hand-written description of what the action is
+// supposed to do.
+let measuredImpact = {};
+
+const IMPACT_METRICS = [
+  { key:'avail_ram_mb',          label:'ذاكرة متاحة', unit:'MB',   digits:0, good:'up'   },
+  { key:'commit_pct',            label:'التزام الذاكرة', unit:'%',  digits:1, good:'down' },
+  { key:'page_faults_per_sec',   label:'أخطاء صفحة', unit:'/ث',    digits:0, good:'down' },
+  { key:'cpu_pct',               label:'المعالج', unit:'%',        digits:1, good:'down' },
+  { key:'dpc_pct',               label:'زمن DPC', unit:'%',        digits:2, good:'down' },
+  { key:'isr_pct',               label:'زمن ISR', unit:'%',        digits:2, good:'down' },
+  { key:'disk_queue_length',     label:'طابور القرص', unit:'',     digits:2, good:'down' },
+  { key:'ctx_switches_per_sec',  label:'تبديل سياق', unit:'/ث',   digits:0, good:'down' },
+  { key:'frame_time_ms',         label:'زمن الإطار', unit:'ms',    digits:2, good:'down' },
+  { key:'cpu_temp_c',            label:'حرارة المعالج', unit:'°C', digits:1, good:'down' }
+];
+
+function formatSigned(v, digits){
+  const s = Math.abs(v).toFixed(digits);
+  return (v > 0 ? '+' : v < 0 ? '−' : '') + s;
+}
+
+function buildMeasuredImpactHtml(dec){
+  const m = measuredImpact[dec.action];
+  if(!m || !m.samples){
+    return `<div style="background:#080d14;border:1px solid #141f2e;border-radius:8px;padding:8px 12px;margin-top:6px">
+      <span style="font-size:11px;color:var(--muted)"><strong>الأثر المقاس: </strong>لم يُقَس بعد — لا توجد نافذة قياس نظيفة لهذا الإجراء.</span>
+    </div>`;
+  }
+
+  const order = (m.metric_order || '').split(',');
+  const rows = [];
+  for(let i = 0; i < IMPACT_METRICS.length; i++){
+    const def = IMPACT_METRICS[i];
+    const idx = order.indexOf(def.key);
+    if(idx < 0) continue;
+    const v = m.medianAdjusted ? m.medianAdjusted[idx] : null;
+    if(v === null || v === undefined || Math.abs(v) < 1e-9) continue;
+    // The stored delta is already signed in the metric's own units; "good"
+    // depends on the metric, so decide the colour from the direction that helps.
+    const isGood = def.good === 'up' ? v > 0 : v < 0;
+    const col = isGood ? 'var(--green)' : 'var(--amber)';
+    rows.push(`<span style="font-size:10px;color:${col};white-space:nowrap">${def.label} ${formatSigned(v, def.digits)}${def.unit}</span>`);
+  }
+
+  const rewardCol = m.meanReward > 0.05 ? 'var(--green)' : m.meanReward < -0.05 ? 'var(--amber)' : 'var(--muted)';
+  const rewardTxt = m.meanReward > 0.05 ? 'أثر إيجابي' : m.meanReward < -0.05 ? 'أثر سلبي' : 'أثر محايد';
+
+  return `<div style="background:#080d14;border:1px solid #141f2e;border-radius:8px;padding:8px 12px;margin-top:6px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:${rows.length ? '6px' : '0'}">
+      <span style="font-size:11px;color:var(--cyan)"><strong>الأثر المقاس: </strong></span>
+      <span style="font-size:10px;color:${rewardCol}">${rewardTxt} (${formatSigned(m.meanReward, 2)})</span>
+      <span style="font-size:10px;color:var(--muted)">${m.samples} قياس · ثقة ${Math.round((m.meanConfidence||0)*100)}%</span>
+      <span style="font-size:10px;color:var(--muted)">+${m.positive} / ${m.neutral} / −${m.negative}</span>
+    </div>
+    ${rows.length ? `<div style="display:flex;gap:12px;flex-wrap:wrap">${rows.join('')}</div>` : ''}
+  </div>`;
 }
 
 function renderAiDecisionCard(dec){
@@ -3655,13 +3719,10 @@ function renderAiDecisionCard(dec){
          <time style="font-size:10px;color:var(--muted)">${escapeHtml(dec.timeStr || '')}</time>
        </div>
      </div>
-     <p style="font-size:11px;color:#aab7c8;margin:2px 0 6px;line-height:1.5">
-       <strong style="color:var(--muted)">السبب: </strong>${escapeHtml(dec.reason || 'موازنة أداء المعالج والذاكرة')}
-     </p>
-     <div style="background:#080d14;border:1px solid #141f2e;border-radius:8px;padding:8px 12px;display:flex;align-items:center;gap:8px;margin-top:6px">
-       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;color:var(--cyan);flex-shrink:0"><path d="m9 12 2 2 4-4"/><circle cx="12" cy="12" r="10"/></svg>
-       <span style="font-size:11px;color:var(--cyan)"><strong>أثر تخفيف الحمل: </strong>${escapeHtml(dec.loadImpact || 'تحسين استجابة النواة')}</span>
-     </div>
+    <p style="font-size:11px;color:#aab7c8;margin:2px 0 6px;line-height:1.5">
+      <strong style="color:var(--muted)">السبب: </strong>${escapeHtml(dec.reason || 'موازنة أداء المعالج والذاكرة')}
+    </p>
+    ${buildMeasuredImpactHtml(dec)}
    </div>
  </div>`;
 }

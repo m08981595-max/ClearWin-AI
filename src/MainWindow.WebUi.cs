@@ -1091,7 +1091,11 @@ namespace ClearWin
             sb.Append("\"mode\":\"").Append(EscapeJsonString(modeStr)).Append("\",");
             sb.Append("\"autopilot\":").Append(autopilot ? "true" : "false").Append(",");
             sb.Append("\"fpsFloor\":").Append(fpsFloor ? "true" : "false").Append(",");
-            sb.Append("\"recentDecisions\":").Append(AiDecisionLogger.GetRecentDecisionsJson(30));
+            sb.Append("\"recentDecisions\":").Append(AiDecisionLogger.GetRecentDecisionsJson(30)).Append(",");
+            // Measured impact per action, aggregated from outcomes.jsonl. Absent
+            // from this map means "nothing measured yet", which the UI shows as
+            // such rather than filling the slot with the hand-written claim.
+            sb.Append("\"measuredImpact\":").Append(OutcomeProbe.GetMeasuredImpactJson());
             sb.Append("}");
             return sb.ToString();
         }

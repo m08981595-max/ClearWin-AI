@@ -217,6 +217,8 @@ namespace ClearWin
             Run("Shadow: Feature Order Is Stable", UnitTests.TestDecisionFeaturesOrderIsStablePublic);
             Run("Shadow: Records Without A Policy", UnitTests.TestShadowEvaluatorRecordsWithoutPolicyPublic);
             Run("Shadow: Rejects Wrong Feature Mapping", UnitTests.TestShadowEvaluatorRejectsWrongMappingPublic);
+            Run("Outcome: Impact Aggregate Is Honest", UnitTests.TestOutcomeProbeImpactAggregatePublic);
+            Run("Outcome: Read Records Is Tolerant", UnitTests.TestOutcomeProbeReadRecordsIsTolerantPublic);
 
             _sw.Stop();
             Console.WriteLine();

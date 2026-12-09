@@ -4781,6 +4781,80 @@ namespace ClearWin
             }
         }
 
+        /// <summary>
+        /// The UI must be able to tell "not measured" from "measured as zero",
+        /// and must never quote a measurement the probe itself distrusts.
+        /// </summary>
+        public static void TestOutcomeProbeImpactAggregatePublic()
+        {
+            // No records at all -> no aggregate. This is the cold-start state
+            // and the UI must show "not measured", not a row of zeros.
+            Assert(OutcomeProbe.Aggregate("TrimWorkingSets", new List<OutcomeProbe.OutcomeRecord>()) == null,
+                "An action with no records must produce no aggregate");
+
+            // Build records by hand so the maths is deterministic.
+            var records = new List<OutcomeProbe.OutcomeRecord>();
+            for (int i = 0; i < 5; i++)
+            {
+                var r = OutcomeProbe.BuildRecord("action", "TrimWorkingSets", "d" + i,
+                    Phase(4000, 50, 40, 30), Phase(4500, 50, 40, 30), null);
+                // Force the confidence the probe would compute with a baseline.
+                r.Confidence = 0.8;
+                records.Add(r);
+            }
+
+            var agg = OutcomeProbe.Aggregate("TrimWorkingSets", records);
+            Assert(agg != null, "Five confident records must aggregate");
+            Assert(agg.Samples == 5, "All five records counted");
+            Assert(agg.MeanReward > 0.0, "A consistent RAM gain must give a positive mean reward");
+            Assert(agg.Positive == 5, "Every record should count as positive");
+            Assert(agg.Negative == 0 && agg.Neutral == 0, "No negatives or neutrals expected");
+            Assert(agg.HasMedian[OutcomeProbe.M_AVAIL_RAM_MB],
+                "RAM has enough samples for a median");
+            // Adjusted was stored in 512 MB scale units; the aggregate converts
+            // back, so the median must read ~500 MB, not ~0.98.
+            Assert(Math.Abs(agg.MedianAdjusted[OutcomeProbe.M_AVAIL_RAM_MB] - 500.0) < 1.0,
+                "Median must be reported in real units (got "
+                + agg.MedianAdjusted[OutcomeProbe.M_AVAIL_RAM_MB].ToString("F1") + " MB)");
+
+            // A low-confidence record must be excluded entirely.
+            records[0].Confidence = 0.2;
+            var agg2 = OutcomeProbe.Aggregate("TrimWorkingSets", records);
+            Assert(agg2.Samples == 4, "A record below the confidence floor must be excluded");
+
+            // A different action must not be aggregated into this one.
+            Assert(OutcomeProbe.Aggregate("SomeOtherAction", records) == null,
+                "Records must not leak across actions");
+
+            // Controls must never be quoted as an action's impact.
+            var controls = new List<OutcomeProbe.OutcomeRecord>();
+            for (int i = 0; i < 5; i++)
+            {
+                var c = OutcomeProbe.BuildRecord("control", "", "",
+                    Phase(4000, 50, 40, 30), Phase(4000, 50, 40, 30), null);
+                c.Confidence = 0.9;
+                controls.Add(c);
+            }
+            Assert(OutcomeProbe.Aggregate("TrimWorkingSets", controls) == null,
+                "Control windows must never appear as an action's measured impact");
+        }
+
+        /// <summary>
+        /// Reading outcomes.jsonl back must survive a malformed line rather
+        /// than losing the whole file, and must return an empty map when there
+        /// is nothing to read.
+        /// </summary>
+        public static void TestOutcomeProbeReadRecordsIsTolerantPublic()
+        {
+            // No file yet, or a file we cannot parse, must not throw.
+            var empty = OutcomeProbe.ReadRecordsFromDisk();
+            Assert(empty != null, "Reading a missing file must return an empty list, not null");
+
+            string json = OutcomeProbe.GetMeasuredImpactJson();
+            Assert(json.StartsWith("{") && json.EndsWith("}"), "Impact JSON is an object");
+            Assert(!json.Contains("NaN") && !json.Contains("Infinity"), "No NaN may reach the UI payload");
+        }
+
         // --- helpers ------------------------------------------------------
 
         private static OutcomeProbe.MetricSnapshot Snap(double ramMb, double cpu, double dpc, double isr)

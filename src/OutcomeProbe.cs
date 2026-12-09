@@ -785,5 +785,249 @@ namespace ClearWin
                 try { t.Join(1500); } catch { }
             }
         }
+
+        // =================================================================
+        // Measured impact, for the UI.
+        //
+        // The decision cards used to show a hand-written sentence per action
+        // ("raises foreground priority, sets the kernel timer to 1.0 ms, ...").
+        // That is a claim about what the action is supposed to do, presented in
+        // the same visual slot a measurement would occupy. These aggregates
+        // come from outcomes.jsonl instead, so the UI can show what was
+        // actually measured — or say plainly that nothing has been measured yet.
+        //
+        // Only ACTION windows with confidence >= 0.5 are aggregated. A record
+        // below that is too weak to quote.
+        // =================================================================
+
+        public sealed class ImpactAggregate
+        {
+            public string Action;
+            public int Samples;
+            public double MeanReward;
+            public double MeanConfidence;
+            public int Positive;      // reward > 0.05
+            public int Negative;      // reward < -0.05
+            public int Neutral;
+            // Median adjusted delta per metric, in the metric's own units.
+            public double[] MedianAdjusted = new double[METRIC_COUNT];
+            public bool[] HasMedian = new bool[METRIC_COUNT];
+        }
+
+        private const double MIN_CONFIDENCE_FOR_UI = 0.5;
+
+        public static ImpactAggregate Aggregate(string action, List<OutcomeRecord> records)
+        {
+            if (records == null || string.IsNullOrEmpty(action)) return null;
+
+            var picked = new List<OutcomeRecord>();
+            for (int i = 0; i < records.Count; i++)
+            {
+                var r = records[i];
+                if (r == null || r.Kind != "action") continue;
+                if (!string.Equals(r.Action, action, StringComparison.OrdinalIgnoreCase)) continue;
+                if (r.Confidence < MIN_CONFIDENCE_FOR_UI) continue;
+                picked.Add(r);
+            }
+            if (picked.Count == 0) return null;
+
+            var agg = new ImpactAggregate { Action = action, Samples = picked.Count };
+            double rewardSum = 0, confSum = 0;
+            for (int i = 0; i < picked.Count; i++)
+            {
+                rewardSum += picked[i].Reward;
+                confSum += picked[i].Confidence;
+                if (picked[i].Reward > 0.05) agg.Positive++;
+                else if (picked[i].Reward < -0.05) agg.Negative++;
+                else agg.Neutral++;
+            }
+            agg.MeanReward = rewardSum / picked.Count;
+            agg.MeanConfidence = confSum / picked.Count;
+
+            var buf = new List<double>(picked.Count);
+            for (int m = 0; m < METRIC_COUNT; m++)
+            {
+                buf.Clear();
+                for (int i = 0; i < picked.Count; i++)
+                {
+                    var r = picked[i];
+                    if (!r.Has[m]) continue;
+                    // Adjusted is in scale units; convert back to real units so
+                    // the UI can say "MB" rather than "scale units".
+                    buf.Add(r.Adjusted[m] * MetricScale[m] * MetricDirection[m]);
+                }
+                if (buf.Count < 3) continue;
+                agg.MedianAdjusted[m] = Median(buf);
+                agg.HasMedian[m] = true;
+            }
+            return agg;
+        }
+
+        /// <summary>
+        /// Reads outcomes.jsonl and returns one JSON object per action that has
+        /// usable measurements. Actions with no measurement are omitted, so the
+        /// UI can tell "not measured" from "measured as zero".
+        /// </summary>
+        public static string GetMeasuredImpactJson()
+        {
+            try
+            {
+                var records = ReadRecordsFromDisk();
+                var byAction = new Dictionary<string, List<OutcomeRecord>>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < records.Count; i++)
+                {
+                    var r = records[i];
+                    if (r == null || r.Kind != "action" || string.IsNullOrEmpty(r.Action)) continue;
+                    List<OutcomeRecord> list;
+                    if (!byAction.TryGetValue(r.Action, out list))
+                    {
+                        list = new List<OutcomeRecord>();
+                        byAction[r.Action] = list;
+                    }
+                    list.Add(r);
+                }
+
+                var sb = new StringBuilder(1024);
+                sb.Append("{");
+                bool first = true;
+                foreach (var kv in byAction)
+                {
+                    var agg = Aggregate(kv.Key, kv.Value);
+                    if (agg == null) continue;
+                    if (!first) sb.Append(",");
+                    first = false;
+
+                    sb.Append("\"").Append(kv.Key.Replace("\"", "")).Append("\":{");
+                    sb.Append("\"samples\":").Append(agg.Samples).Append(",");
+                    sb.Append("\"meanReward\":").Append(agg.MeanReward.ToString("F4", CultureInfo.InvariantCulture)).Append(",");
+                    sb.Append("\"meanConfidence\":").Append(agg.MeanConfidence.ToString("F3", CultureInfo.InvariantCulture)).Append(",");
+                    sb.Append("\"positive\":").Append(agg.Positive).Append(",");
+                    sb.Append("\"negative\":").Append(agg.Negative).Append(",");
+                    sb.Append("\"neutral\":").Append(agg.Neutral).Append(",");
+                    sb.Append("\"metric_order\":\"").Append(string.Join(",", MetricNames)).Append("\",");
+                    sb.Append("\"medianAdjusted\":[");
+                    for (int m = 0; m < METRIC_COUNT; m++)
+                    {
+                        if (m > 0) sb.Append(",");
+                        sb.Append(agg.HasMedian[m]
+                            ? agg.MedianAdjusted[m].ToString("F3", CultureInfo.InvariantCulture)
+                            : "null");
+                    }
+                    sb.Append("]}");
+                }
+                sb.Append("}");
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                CWLog.Error("OutcomeProbe.GetMeasuredImpactJson", ex);
+                return "{}";
+            }
+        }
+
+        /// <summary>
+        /// Parses outcomes.jsonl back into records. Tolerant by design: a
+        /// truncated or malformed line is skipped rather than failing the read.
+        /// </summary>
+        public static List<OutcomeRecord> ReadRecordsFromDisk()
+        {
+            var list = new List<OutcomeRecord>();
+            try
+            {
+                string path = FilePath();
+                if (!File.Exists(path)) return list;
+                string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    var r = ParseRecord(lines[i]);
+                    if (r != null) list.Add(r);
+                }
+            }
+            catch (Exception ex)
+            {
+                CWLog.Error("OutcomeProbe.ReadRecords", ex);
+            }
+            return list;
+        }
+
+        private static OutcomeRecord ParseRecord(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return null;
+            try
+            {
+                var r = new OutcomeRecord();
+                r.Id = ReadJsonString(line, "id");
+                r.Kind = ReadJsonString(line, "kind");
+                r.Action = ReadJsonString(line, "action");
+                r.DecisionId = ReadJsonString(line, "decision_id");
+                r.Reward = ReadJsonNumber(line, "reward");
+                r.Confidence = ReadJsonNumber(line, "confidence");
+                r.ControlCount = (int)ReadJsonNumber(line, "control_count");
+
+                double[] pre = ReadJsonArray(line, "pre");
+                double[] post = ReadJsonArray(line, "post");
+                double[] adj = ReadJsonArray(line, "adjusted");
+                for (int m = 0; m < METRIC_COUNT; m++)
+                {
+                    if (pre != null && m < pre.Length && !double.IsNaN(pre[m])) { r.Pre[m] = pre[m]; r.Has[m] = true; }
+                    if (post != null && m < post.Length && !double.IsNaN(post[m])) r.Post[m] = post[m];
+                    if (adj != null && m < adj.Length && !double.IsNaN(adj[m])) r.Adjusted[m] = adj[m];
+                }
+                if (string.IsNullOrEmpty(r.Kind)) return null;
+                return r;
+            }
+            catch { return null; }
+        }
+
+        private static string ReadJsonString(string json, string key)
+        {
+            int k = json.IndexOf("\"" + key + "\"", StringComparison.Ordinal);
+            if (k < 0) return "";
+            int colon = json.IndexOf(':', k);
+            if (colon < 0) return "";
+            int i = colon + 1;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            if (i >= json.Length || json[i] != '"') return "";
+            int end = json.IndexOf('"', i + 1);
+            if (end < 0) return "";
+            return json.Substring(i + 1, end - i - 1);
+        }
+
+        private static double ReadJsonNumber(string json, string key)
+        {
+            int k = json.IndexOf("\"" + key + "\"", StringComparison.Ordinal);
+            if (k < 0) return 0;
+            int colon = json.IndexOf(':', k);
+            if (colon < 0) return 0;
+            int i = colon + 1;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            int end = i;
+            while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '.' || json[end] == '-' || json[end] == '+')) end++;
+            double d;
+            if (end <= i) return 0;
+            return double.TryParse(json.Substring(i, end - i), NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? d : 0;
+        }
+
+        /// <summary>Returns null where the JSON value was null, NaN where absent.</summary>
+        private static double[] ReadJsonArray(string json, string key)
+        {
+            int k = json.IndexOf("\"" + key + "\"", StringComparison.Ordinal);
+            if (k < 0) return null;
+            int open = json.IndexOf('[', k);
+            if (open < 0) return null;
+            int close = json.IndexOf(']', open);
+            if (close < 0) return null;
+            string body = json.Substring(open + 1, close - open - 1);
+            string[] parts = body.Split(',');
+            var arr = new double[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string t = parts[i].Trim();
+                double d;
+                arr[i] = (t == "null" || !double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+                    ? double.NaN : d;
+            }
+            return arr;
+        }
     }
 }
