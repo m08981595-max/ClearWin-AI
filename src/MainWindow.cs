@@ -29,6 +29,11 @@ namespace ClearWin
         private DispatcherTimer _animTimer;
         private DispatcherTimer _monitorTimer;
         private int _mainTickCounter = 0;
+        private static readonly bool _tickPerfTrace = Environment.GetEnvironmentVariable("CLEARWIN_TICK_PERF") == "1";
+        private int _gc0AtTick = 0;
+        private int _gc2AtTick = 0;
+        private int _tempProbeSkipUntil = 0;
+        private int _gpuTempProbeSkipUntil = 0;
         private bool _procAutoRefreshActive = false;
         private bool _powerPlanQueryBusy = false;
         private int _aiProcsBusy = 0;

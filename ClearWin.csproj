@@ -26,6 +26,16 @@
     <Reference Include="System.Management" />
   </ItemGroup>
 
+  <!-- The AdminHelper is a separate elevated program. Build it together with the
+       app so ClearWin.AdminHelper.exe is always next to ClearWin.exe. Without it
+       AdminSessionManager cannot start an admin session. -->
+  <ItemGroup>
+    <ProjectReference Include="src\AdminHelper\ClearWin.AdminHelper.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
   <!-- Views are the only XAML pages to markup-compile. The draft under
        GlassmorphismUI is a design sketch and must not be compiled. -->
   <ItemGroup>

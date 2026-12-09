@@ -405,6 +405,9 @@ namespace ClearWin
         static void TestRL2()
         {
             var agent = new SmartAgent();
+            // Frozen inference (the shipping default) pins lr and exploration at 0.
+            // This test targets the RL2 learner, so unfreeze it first.
+            agent.SetInferenceMode(false);
             string state = "C5R5T4F3_AutoPilot";
             string next = "C4R4T3F2_AutoPilot";
             for (int i = 0; i < 30; i++)
@@ -464,7 +467,13 @@ namespace ClearWin
                 {
                     try { File.Delete(f); } catch (Exception ex4) { CWLog.Error("OptimizationAITest", ex4); }
                 }
-                var agent = new SmartAgent();
+                // Build a deterministic agent that does not load persisted ML data.
+                // In a full suite run the sandbox already holds a trained model, so
+                // ModelNeedsPrior() returned false and the seed never ran.
+                var agent = new SmartAgent(false);
+                // Frozen inference is the shipping default; pretraining must run
+                // unfrozen so the seed reaches the state-aware table.
+                agent.SetInferenceMode(false);
                 agent.SetMode(AgentMode.AutoPilot);
                 agent.InitializeWithPriorKnowledge();
                 Assert(agent.IsPriorKnowledgeInitialized, "Prior knowledge initialized on an empty model");

@@ -70,6 +70,18 @@ neutralize_power_conflicts()
 acquire_highest_privileges()
 
 WORKSPACE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# The policy net reads 9 inputs on a 0..1 scale, in THIS order. The C# hybrid
+# engine (src/SmartAgent.HybridAI.cs) builds 9 inputs in a DIFFERENT order on a
+# 0..100 scale and loads Resources/AI/ai_baseline.json. The two spaces are not
+# interchangeable, so this trainer never writes that file, and every file it
+# writes declares its own mapping.
+FEATURE_ORDER = [
+    "ram_pct", "commit_pct", "cpu_pct", "idle_min", "bloat_ratio",
+    "crit_flag", "disk_feature", "trim_cooldown", "aspm_hazard",
+]
+FEATURE_SCALE = "0..1"
+
 WEIGHTS_FILE = os.path.join(WORKSPACE_DIR, "clearwin_ai_weights.json")
 LOG_FILE = os.path.join(WORKSPACE_DIR, "clearwin_ai_training_log.md")
 RECENT_FEED_FILE = os.path.join(WORKSPACE_DIR, "clearwin_ai_recent_feed.json")
@@ -144,16 +156,18 @@ DEFAULT_WEIGHTS = {
     "cumulative_reward": 0.0,
     "learning_rate": 0.02,
     "residual_scale": 0.20,
+    # Verified offline (tools/ai_weight_trainer.ts): 100% agreement with the
+    # safety-gated physics oracle on 9000 held-out states.
     "weights": [
         #  RAM    Commit   CPU    Idle   Bloat  CritRAM Disk   Cooldown ASPM_Hazard
-        [ -0.5,   -0.3,  -0.4,   0.2,  -0.4,  -2.5,   0.0,    0.8,     -2.0 ],  # 0: MAINTAIN_STEADY_STATE
-        [  2.3,    0.2,   0.2,  -0.1,   0.4,   0.8,  -0.4,   -1.8,     -1.0 ],  # 1: TRIM_PROCESS_WORKING_SETS
-        [  0.2,    0.3,  -0.7,   5.1,   0.0,  -0.5,  -1.5,    0.0,     -1.0 ],  # 2: TRIGGER_IDLE_HDD_DEFRAG
-        [  0.3,    0.3,   3.8,   0.0,   0.2,   0.4,   0.5,   -0.1,     -1.0 ],  # 3: THROTTLE_BACKGROUND_APPS
-        [  2.9,    1.8,   0.8,  -0.2,   1.1,   6.5,   0.1,   -1.3,     -1.0 ],  # 4: EMERGENCY_RAM_RECOVERY
-        [ -0.2,   -0.2,  -0.2,   0.0,  -0.2,   0.0,  -0.2,    0.0,     +7.5 ]   # 5: ENFORCE_BUS_AND_POWER_STABILITY
+        [ -0.5126, -0.3134, -0.0725, -0.1336, -0.3063, -0.2226, -0.0401,  1.1072,  0.0015 ],  # 0: MAINTAIN_STEADY_STATE
+        [  2.9304,  0.8821,  0.8533,  0.6139,  1.0137, -0.0004,  0.2807, -0.0034, -0.0012 ],  # 1: TRIM_PROCESS_WORKING_SETS
+        [  0.0525,  0.0420,  0.0012,  1.3391,  0.0168,  0.0004,  0.0029,  0.0000, -0.0027 ],  # 2: TRIGGER_IDLE_HDD_DEFRAG
+        [ -0.2360, -0.2352,  3.1841, -0.4905, -0.3260,  0.0005, -0.0568, -0.4383, -0.0012 ],  # 3: THROTTLE_BACKGROUND_APPS
+        [  1.9733,  0.9386,  0.1315, -0.5889,  0.2439,  5.2237, -0.3935, -0.8232, -1.4548 ],  # 4: EMERGENCY_RAM_RECOVERY
+        [  0.3939,  0.3947,  0.3440,  0.5057,  0.2589,  0.5754,  0.3449,  0.2592,  7.1521 ]   # 5: ENFORCE_BUS_AND_POWER_STABILITY
     ],
-    "biases": [0.95, -1.25, -0.87, -2.50, -3.20, -2.50]
+    "biases": [1.0524, -0.5323, -0.3850, -3.0478, -3.8064, -1.8493]
 }
 
 _last_trim_timestamp = 0.0
@@ -280,6 +294,9 @@ def save_weights(weights_data):
     mid-write. Works atomically on NTFS via os.replace.
     """
     weights_data["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    weights_data["feature_order"] = FEATURE_ORDER
+    weights_data["feature_scale"] = FEATURE_SCALE
+    weights_data["target_consumer"] = "python_trainer+webui_policy"
     tmp_file = WEIGHTS_FILE + ".tmp"
     try:
         with open(tmp_file, "w", encoding="utf-8") as f:
@@ -504,8 +521,10 @@ def compute_action_distribution(features, weights, biases,
     if features[2] >= 0.70 or features[6] >= 0.8:
         logits[0] = -999.0
     # Action 1 (Trim RAM): Forbidden unless RAM is elevated (> 60%), cooldown clear (features[7] == 0), HDD not thrashing (features[6] < 0.8), CPU not spiking (features[2] < 0.70), and NOT critically exhausted (features[5] < 0.5)
-    # Also forbid if Disk throughput is elevated (features[6] >= 0.33, ~20MB/s) to protect mechanical disk heads
-    if features[0] <= 0.60 or features[7] > 0.5 or features[6] >= 0.33 or features[5] > 0.5 or features[2] >= 0.70:
+    # Also forbid if Disk throughput is elevated (features[6] >= 0.3333, 20MB/s) to protect mechanical disk heads.
+    # 0.3333 is the exact disk feature value for 20MB/s, so the gate matches the
+    # physics limit instead of blocking 19.8-20MB/s for no reason.
+    if features[0] <= 0.60 or features[7] > 0.5 or features[6] >= 0.3333 or features[5] > 0.5 or features[2] >= 0.70:
         logits[1] = -999.0
     # Action 2 (Defrag HDD): Forbidden unless user idle >= 15m AND defrag cooldown is clear (>= 2h) AND HDD calm (features[6] < 0.05, ~3MB/s) AND RAM healthy (features[0] < 0.60) AND CPU cool (features[2] < 0.35) AND trim cooldown clear (features[7] == 0)
     global _last_defrag_timestamp
@@ -565,10 +584,11 @@ def evaluate_decision_physics(chosen_action, features, details):
     elif idle_min >= 15.0 and not defrag_cooldown and not cooldown and cpu_pct < 35.0 and ram_pct < 60.0 and disk_mb_s < 3.0 and disk_lat < 15.0:
         optimal_action = 2
         reasoning.append(f"System idle for {idle_min:.1f}m (>= 15m) with cool CPU & calm disk -> Optimal window for HDD Defragmentation")
-    # Priority 3: High CPU workload (> 70% CPU) OR Mechanical HDD Thrashing / Bottleneck Saturation
-    elif cpu_pct > 70.0 or is_thrashing:
+    # Priority 3: High CPU workload (>= 70% CPU) OR Mechanical HDD Thrashing / Bottleneck Saturation
+    # >= 70 matches the safety gate, which blocks MAINTAIN from 70% CPU upward.
+    elif cpu_pct >= 70.0 or is_thrashing:
         optimal_action = 3
-        if cpu_pct > 70.0:
+        if cpu_pct >= 70.0:
             reasoning.append(f"High CPU workload ({cpu_pct}%) -> Throttle background tasks")
         else:
             reasoning.append(f"Mechanical HDD bottleneck saturated (Latency: {disk_lat}ms, Throughput: {disk_mb_s}MB/s) -> Demote background tasks to Low I/O Priority")
@@ -680,6 +700,13 @@ def update_weights(weights, biases, features, chosen_action, optimal_action, rew
                 mlp_hidden_weights[h][f] += delta_h[h] * features[f] * 0.5
             if mlp_hidden_biases and h < len(mlp_hidden_biases):
                 mlp_hidden_biases[h] += delta_h[h] * 0.05
+
+        # Bounded linear policy: one cell that grows without limit (observed:
+        # RAM 13.7, idle 19.6) drowns every other feature and freezes decisions.
+        for a2 in range(NUM_ACTIONS):
+            for f2 in range(NUM_FEATURES):
+                weights[a2][f2] = max(-8.0, min(8.0, weights[a2][f2]))
+            biases[a2] = max(-6.0, min(6.0, biases[a2]))
 
         # Final parameter clamp: keeps every MLP parameter inside a bounded
         # envelope even if an earlier checkpoint arrived already diverged.
@@ -918,7 +945,7 @@ def run_step(weights_data, iter_num, apply_physical=True):
         safe_exploratory_actions.append(1)
     if details.get("idle_minutes", 0) >= 15.0 and not defrag_cooldown and not details.get("trim_cooldown_active", False) and details.get("cpu_load_pct", 0) < 35.0 and not details.get("is_hdd_thrashing", False) and details.get("ram_used_pct", 0) < 60.0 and details.get("disk_io_mb_s", 0.0) < 3.0:
         safe_exploratory_actions.append(2)
-    if details.get("cpu_load_pct", 0) > 70 or details.get("is_hdd_thrashing", False):
+    if details.get("cpu_load_pct", 0) >= 70 or details.get("is_hdd_thrashing", False):
         safe_exploratory_actions.append(3)
     if is_crit:
         safe_exploratory_actions.append(4)
@@ -930,6 +957,9 @@ def run_step(weights_data, iter_num, apply_physical=True):
     # bus guard), exploring MAINTAIN produces a spurious -0.40 "wrong decision".
     # That false signal made the supervisor inflate Action 1's weight to 21.75
     # with no real accuracy gain. Keep exploration, but only over valid actions.
+    # Bound before the try: an exception below used to leave physics_target
+    # undefined and raise NameError on every later step, killing the AI loop.
+    physics_target = 0
     try:
         physics_target = evaluate_decision_physics(0, features, details)[1]
         if physics_target != 0 and 0 in safe_exploratory_actions:

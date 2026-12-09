@@ -8,8 +8,13 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <!-- Without this the helper was built with the default asInvoker manifest and
+         the requireAdministrator file was ignored. -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <OutputPath>..\..\bin\Release\net472\</OutputPath>
+    <!-- Follow the app configuration. The old fixed Release path meant a Debug
+         build never produced a helper, so admin actions silently failed. -->
+    <OutputPath>..\..\bin\$(Configuration)\net472\</OutputPath>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="AdminHelperProgram.cs" />

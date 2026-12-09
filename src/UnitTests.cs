@@ -1169,6 +1169,9 @@ namespace ClearWin
         static void TestSmartAgentRL()
         {
             var agent = CreateTestAgent();
+            // The shipping product starts frozen (inference mode). This test checks
+            // the RL layer, so it must leave frozen mode first.
+            agent.SetInferenceMode(false);
             string rlBefore = agent.GetRLSummary();
 
             var state = MakeState(75, 60, 40, 65, 0, false, "chrome");
@@ -2330,6 +2333,8 @@ namespace ClearWin
         public static void TestAIEvaluationLabPublic()
         {
             var agent = new SmartAgent();
+            // Training needs live updates: the shipping default freezes lr at 0.
+            agent.SetInferenceMode(false);
             agent.SetMode(AgentMode.AutoPilot);
 
             // Pre-training evaluation
@@ -4341,6 +4346,9 @@ namespace ClearWin
 
             // 3. V4 Save/Load round-trip of LayerNorm AdamW moments (MBN1G..VBN2B)
             var agent1 = new SmartAgent();
+            // Section 4 of this test checks RL2 Q-value growth. The shipping
+            // default is frozen inference (lr 0), so unfreeze before that check.
+            agent1.SetInferenceMode(false);
             var sPos = new SystemState { CpuUsage = 35, RamUsage = 88, CpuTemp = 55, IsGame = false };
             var sNeg = new SystemState { CpuUsage = 20, RamUsage = 35, CpuTemp = 45, IsGame = true };
             agent1.TeachActionWeight("AggressiveClean", sPos, 0.95, epochs: 10, lr: 0.10);

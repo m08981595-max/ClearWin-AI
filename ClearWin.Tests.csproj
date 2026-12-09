@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Test runner project. The old build-tests.ps1 drove csc.exe directly, so it
+       could not compile the XAML views (no BAML) and missed WPF-UI. This project
+       builds the same sources as ClearWin.csproj, plus the test entry points, and
+       starts ClearWin.TestRunner instead of ClearWin.Program. -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>ClearWinTests</AssemblyName>
+    <RootNamespace>ClearWin</RootNamespace>
+    <StartupObject>ClearWin.TestRunner</StartupObject>
+    <LangVersion>7.3</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <BaseOutputPath>bin\tests\</BaseOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net472" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="WPF-UI" Version="4.0.3" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4191.47" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Management" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Page Include="Views\**\*.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="bin\**" />
+    <Compile Remove="obj\**" />
+    <Compile Remove="**\obj\**" />
+    <Compile Remove="AgentHost\**" />
+    <Compile Remove="AgentHostLib\**" />
+    <Compile Remove="tools\**" />
+    <Compile Remove="release\**" />
+    <Compile Remove="backups\**" />
+    <Compile Remove="graphify-out\**" />
+    <Compile Remove="GlassmorphismUI\**" />
+    <!-- Program.cs stays: MainWindow uses its static fields. StartupObject makes
+         sure ClearWin.TestRunner runs, not Program.Main. -->
+    <Compile Remove="src\AIDecisionDemo.cs" />
+    <Compile Remove="src\WebInstaller\**" />
+    <Compile Remove="src\AgentHost.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Resources\tweaks\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Resources\WebUI\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Resources\AI\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

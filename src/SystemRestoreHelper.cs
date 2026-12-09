@@ -112,8 +112,27 @@ namespace ClearWin
             if (description == null) description = "ClearWin - Before Optimization";
             if (!IsProcessElevated)
             {
+                // A connected AdminHelper session can create the point without a new
+                // UAC prompt. Before this, every unelevated run skipped the restore
+                // point and the log said so.
+                try
+                {
+                    if (AdminSessionManager.IsAdminConnected)
+                    {
+                        var helperRes = AdminSessionManager.ExecutePrivilegedAction("system.create_restore_point", description);
+                        if (helperRes != null && helperRes.Success)
+                        {
+                            CWLog.Info("SystemRestoreHelper.Helper", "Restore point created via AdminHelper: " + description);
+                            return true;
+                        }
+                        CWLog.Warn("SystemRestoreHelper.Helper", "AdminHelper could not create a restore point: " +
+                            (helperRes != null ? helperRes.Message : "no response"));
+                    }
+                }
+                catch (Exception exHelper) { CWLog.Error("SystemRestoreHelper.Helper", exHelper); }
+
                 CWLog.Warn("SystemRestoreHelper",
-                    "Restore point skipped: process is not elevated (background path never prompts for UAC).");
+                    "Restore point skipped: process is not elevated and no admin session is connected.");
                 return false;
             }
             RestorePointResult result = CreateRestorePoint(description, false, DEFAULT_TIMEOUT_MS);

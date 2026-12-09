@@ -157,7 +157,18 @@ namespace ClearWin
                 _mainTickCounter++;
                 if (_mainTickCounter > 10000) _mainTickCounter = 0;
                 System.Diagnostics.Stopwatch _dbgUi = System.Diagnostics.Stopwatch.StartNew();
+                // Phase timing: logs the phases that cost 40 ms or more on the UI thread.
+                System.Diagnostics.Stopwatch _phaseSw = System.Diagnostics.Stopwatch.StartNew();
+                System.Text.StringBuilder _phaseParts = _tickPerfTrace ? new System.Text.StringBuilder() : null;
+                Action<string> _markPhase = delegate(string name)
+                {
+                    long ms = _phaseSw.ElapsedMilliseconds;
+                    if (_phaseParts != null) _phaseParts.Append(name).Append('=').Append(ms).Append(' ');
+                    else if (ms >= 100) CWLog.Info("TickUI.Phase", name + "=" + ms + "ms");
+                    _phaseSw.Restart();
+                };
                 try { OnGameWatch(s, e); } catch (Exception ex10) { CWLog.Error("OnTick.GameWatch", ex10); }
+                _markPhase("gameWatch");
                 if (_procAutoRefreshActive && _mainTickCounter % 2 == 0) { try { LoadProcesses(); } catch (Exception ex11) { CWLog.Error("OnTick.LoadProcesses", ex11); } }
                 // Auto-priority is handled only after OnGameWatch confirms the foreground process is a game.
                 // Scheduler check (every 15 ticks â‰ˆ30s, was _schedulerTimer)
@@ -193,6 +204,7 @@ namespace ClearWin
                         }
                     }
                 } catch (Exception ex23) { CWLog.Error("MainWindow.Logic", ex23); }
+                _markPhase("cpu");
                 // 2) RAM via GlobalMemoryStatusEx (native, zero WMI)
                 try
                 {
@@ -216,6 +228,7 @@ namespace ClearWin
                         });
                     }
                 } catch (Exception ex25) { CWLog.Error("MainWindow.Logic", ex25); }
+                _markPhase("ram");
                 // 3) Disk usage (activity + capacity)
                 try
                 {
@@ -330,10 +343,13 @@ namespace ClearWin
                         } catch (Exception ex30) { CWLog.Error("MainWindow.Logic", ex30); }
                     });
                 }
+                _markPhase("disk");
                 // 7) Temperature (PerformanceCounter, already native)
                 try
                 {
-                    if ((_realTemp < 1 && _cpuTempPc == null) || (_realTemp < 1 && _cpuTempPc != null && _tickCounter < 20))
+                    // Probing the thermal counter category costs 100 ms or more. If no
+                    // sensor is found, retry only every 30 ticks (60 s), not every tick.
+                    if (_tickCounter >= _tempProbeSkipUntil && ((_realTemp < 1 && _cpuTempPc == null) || (_realTemp < 1 && _cpuTempPc != null && _tickCounter < 20)))
                     {
                         if (_cpuTempPc != null) { try { _cpuTempPc.Dispose(); } catch (Exception ex31) { CWLog.Error("MainWindow.Logic", ex31); } _cpuTempPc = null; }
                         var tzCat = new PerformanceCounterCategory("Thermal Zone Information");
@@ -372,18 +388,22 @@ namespace ClearWin
                                 _cpuTempPc = null;
                             }
                         }
+                        if (_cpuTempPc == null) _tempProbeSkipUntil = _tickCounter + 30;
                     }
-                    if (_cpuTempPc != null)
+                    // One PDH read of the thermal counter costs ~35 ms. Temperature moves
+                    // slowly, so read it every 10 ticks (20 s).
+                    if (_cpuTempPc != null && _tickCounter % 10 == 0)
                     {
                         double r = _cpuTempPc.NextValue();
                         if (r > 0) { double c = r / 10.0; if (c > 200) c -= 273.15; if (c > 0 && c < 150) _realTemp = c; }
                     }
                 } catch (Exception ex34) { CWLog.Error("MainWindow.Logic", ex34); }
                 if (Math.Abs(_realTemp - _lastTemp) > 0.5) { _lastTemp = _realTemp; }
+                _markPhase("temp");
                 // 8) GPU temperature: try GPU Adapter counter (Win10 2004+), fallback ACPI
                 try
                 {
-                    if (_gpuTempPc == null || (_gpuTemp < 1 && _tickCounter < 20))
+                    if (_tickCounter >= _gpuTempProbeSkipUntil && (_gpuTempPc == null || (_gpuTemp < 1 && _tickCounter < 20)))
                     {
                         if (_gpuTempPc != null) { try { _gpuTempPc.Dispose(); } catch (Exception ex35) { CWLog.Error("MainWindow.Logic", ex35); } _gpuTempPc = null; }
                         // First try modern GPU Adapter\Temperature (Win10 2004+)
@@ -439,13 +459,15 @@ namespace ClearWin
                                 catch { try { _gpuTempPc.Dispose(); } catch (Exception ex39) { CWLog.Error("MainWindow.Logic", ex39); } _gpuTempPc = null; }
                             }
                         }
+                        if (_gpuTempPc == null) _gpuTempProbeSkipUntil = _tickCounter + 30;
                     }
-                    if (_gpuTempPc != null)
+                    if (_gpuTempPc != null && _tickCounter % 10 == 0)
                     {
                         double g = _gpuTempPc.NextValue();
                         if (g > 0) { double gc = g / 10.0; if (gc > 200) gc -= 273.15; if (gc > 0 && gc < 150) { _gpuTempStr = string.Format("{0:F0}\u00B0C", gc); _gpuTemp = gc; } else { _gpuTemp = 0; } }
                     }
                 } catch (Exception ex40) { CWLog.Error("MainWindow.Logic", ex40); }
+                _markPhase("gpuTemp");
                 // 9) GPU utilization (PerformanceCounter - sum all 3D engines)
                 try
                 {
@@ -491,7 +513,7 @@ namespace ClearWin
                         }
                         _gpuCounterWarmedUp = true;
                     }
-                    else
+                    else if (_tickCounter % 4 == 0) // ~57 ms per read; every 4 ticks (8 s) is enough
                     {
                         // On dual-GPU laptops (iGPU + dGPU) all adapters share the "GPU Engine"
                         // counters, so summing every 3D engine over-reports (shows ~100% while
@@ -562,10 +584,12 @@ namespace ClearWin
                 _cpuTempHistory.Add(_realTemp);
                 _diskHistory.Add(_realDisk);
                 _gpuHistory.Add(_realGpu);
-                DrawMonitorGraphs();
+                _markPhase("gpuUtil");
+                if (_tickCounter % 2 == 0) DrawMonitorGraphs();
+                _markPhase("monitorGraphs");
                 // 10) CPU frequency via registry (fast, no WMI)
                 if (_cpuSub != null) _cpuSub.Text = string.Format("{0:F0}%", _realCpu);
-                try
+                if (_tickCounter % 30 == 0) try
                 {
                     using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
                     {
@@ -671,7 +695,9 @@ namespace ClearWin
                 if (_gpuUsageTxt != null) _gpuUsageTxt.Text = string.Format("{0:F0}%", _realGpu);
                 if (_gpuDetail != null) _gpuDetail.Text = _gpuTempStr.Length > 0 ? _gpuTempStr : "--";
                 _lastGpu = _realGpu;
-                try
+                // GetAllNetworkInterfaces() + GetIPv4Statistics() cost ~40 ms on some
+                // adapters. Every 4 ticks (8 s) is enough for a live counter.
+                if (_tickCounter % 4 == 0) try
                 {
                     long sent = 0, recv = 0;
                     var netOverview = new StringBuilder();
@@ -705,7 +731,7 @@ namespace ClearWin
                     if (overviewTarget) _overviewNetTxt.Text = netOverview.Length > 0 ? netOverview.ToString() : "لا توجد شبكة";
                 } catch (Exception ex51) { CWLog.Error("MainWindow.Logic", ex51); }
                 _tickCounter++;
-                if (_tickCounter % 5 == 0) CheckAIProcesses();
+                if (_tickCounter % 10 == 0) CheckAIProcesses();
                 bool frameRenderLive = _frameTracker != null && _frameTracker.IsRenderingLive;
                 // FPS is only meaningful while a real game is the foreground app.
                 // ClearWin's own WPF render rate (â‰ˆ monitor refresh, ~60) must never
@@ -761,6 +787,7 @@ namespace ClearWin
                     if (_statusDot != null) _statusDot.Foreground = (dotClr==Theme.Error ? Theme.ErrorBrush : Theme.GreenBrush);
                 }
                 // === REAL-TIME Dashboard Updates (always, no tab gate) ===
+                _markPhase("sensors");
                 // Section 1: Health Score + Trend (always, cheap)
                 try
                 {
@@ -780,6 +807,7 @@ namespace ClearWin
                     }
                     if (_optHealthTxt != null) _optHealthTxt.Text = string.Format("النقاط: {0:F0}/100", hs);
                 } catch (Exception ex53) { CWLog.Error("MainWindow.Logic", ex53); }
+                _markPhase("s1");
                 // Section 1b: Welcome + Health Brief (every 5 ticks)
                 try
                 {
@@ -802,6 +830,7 @@ namespace ClearWin
                         }
                     }
                 } catch (Exception ex54) { CWLog.Error("MainWindow.Logic", ex54); }
+                _markPhase("s1b");
                 // Section 2: KPI Cards (6 cards, always, cheap text updates)
                 try
                 {
@@ -823,8 +852,9 @@ namespace ClearWin
                     if (_kpiVals[5] != null) _kpiVals[5].Text = _agent.Mode != AgentMode.Off ? string.Format("{0:F0}%", aiScore) : "Off";
                     if (_kpiTrends[5] != null) { string trend5 = _agent.HealthTrend; _kpiTrends[5].Text = _agent.Mode == AgentMode.Off ? "Disabled" : (trend5 == "UP" ? "Improving" : trend5 == "DOWN" ? "Declining" : "Stable"); _kpiTrends[5].Foreground = _agent.Mode == AgentMode.Off ? Theme.TextMutedBrush : (trend5 == "UP" ? Theme.GreenBrush : trend5 == "DOWN" ? Theme.ErrorBrush : Theme.TextSecBrush); }
                 } catch (Exception ex55) { CWLog.Error("MainWindow.Logic", ex55); }
-                // Section 3: Overview Rings (8 rings, always, cheap)
-                try
+                _markPhase("s2");
+                // Section 3: Overview Rings (8 rings; a full redraw every tick is not needed)
+                if (_tickCounter % 2 == 0) try
                 {
                     if (_overviewRings[0] != null) { _overviewRings[0].SetProgress(_realCpu, Theme.Blue); if (_overviewLabels[0] != null) _overviewLabels[0].Text = string.Format("{0:F0}%", _realCpu); }
                     if (_overviewRings[1] != null) { _overviewRings[1].SetProgress(_realRam, Theme.Purple); if (_overviewLabels[1] != null) _overviewLabels[1].Text = string.Format("{0:F0}%", _realRam); }
@@ -839,6 +869,7 @@ namespace ClearWin
                     double battOv = _agent.CurrentState.BatteryLevel;
                     if (_overviewRings[7] != null) { _overviewRings[7].SetProgress(battOv > 0 ? battOv : 100, Theme.Green); if (_overviewLabels[7] != null) _overviewLabels[7].Text = battOv > 0 ? string.Format("{0}%", battOv) : "N/A"; }
                 } catch (Exception ex56) { CWLog.Error("MainWindow.Logic", ex56); }
+                _markPhase("s3");
                 // Section 4: Live Graphs + Values (always, cheap)
                 try
                 {
@@ -863,6 +894,7 @@ namespace ClearWin
                         RunValuesTest();
                     }
                 } catch (Exception ex57) { CWLog.Error("MainWindow.Logic", ex57); }
+                _markPhase("s4");
                 // Section 4b: AI FPS Stabilizer (always, cheap)
                 try
                 {
@@ -902,6 +934,7 @@ namespace ClearWin
                 // Section 4c: DashboardView was never instantiated (field removed from
                 // MainWindow), so this block was dead code. Live dashboard values are
                 // updated by the fallback TextBlocks in Sections 4b and 5 below.
+                _markPhase("s4b");
                 // Section 5: AI Summary + Agent Mode (always, cheap)
                 try
                 {
@@ -955,6 +988,7 @@ namespace ClearWin
                         if (_agentStatVals[3] != null) _agentStatVals[3].Text = astats.TotalExperiences.ToString();
                     }
                 } catch (Exception ex60) { CWLog.Error("MainWindow.Logic", ex60); }
+                _markPhase("s5");
                 // Section 5b: Windows Optimization AI Console + Feed (every tick, cheap)
                 try
                 {
@@ -1040,6 +1074,7 @@ namespace ClearWin
                      // Live agent last-action card (Row 3.5) - update if built
                      UpdateAgentDashboardCard();
                  } catch (Exception ex62) { CWLog.Error("MainWindow.Logic", ex62); }
+                _markPhase("s5b");
                 // Section 6: Health Indicators (every 10 ticks to reduce WMI load).
                 // The WMI queries (Win32_PnPEntity is one of the slowest classes)
                 // now run on a background task; only the final UI update is
@@ -1127,6 +1162,7 @@ namespace ClearWin
                         catch (Exception ex66) { CWLog.Error("MainWindow.Logic", ex66); }
                     });
                 }
+                _markPhase("s6");
                 // Section 7: Storage Overview (every 10 ticks ~20s, moderate cost)
                 if (_tickCounter % 10 == 0)
                 {
@@ -1154,6 +1190,7 @@ namespace ClearWin
                         }
                     } catch (Exception ex67) { CWLog.Error("MainWindow.Logic", ex67); }
                 }
+                _markPhase("s7");
                 // Section 8: Top Processes (every 5 ticks, background thread, current CPU% via two samples)
                 if (_tickCounter % 5 == 0 && !_topProcTaskRunning)
                 {
@@ -1210,6 +1247,7 @@ namespace ClearWin
                         finally { _topProcTaskRunning = false; }
                     });
                 }
+                _markPhase("s8");
                 // Section 9: AI Timeline + Activity (every 5 ticks ~10s, expensive UI rebuild)
                 if (_tickCounter % 5 == 0 && _agentPageActive)
                 {
@@ -1332,6 +1370,7 @@ namespace ClearWin
                         }
                     } catch (Exception ex72) { CWLog.Error("MainWindow.Logic", ex72); }
                 }
+                _markPhase("dashboard");
                 // Adaptive Tick Rate - adjust timer based on agent mode
                 int recommended = _agent.RecommendedTickMs;
                 if (_mainTimer != null && (int)_mainTimer.Interval.TotalMilliseconds != recommended)
@@ -1343,22 +1382,34 @@ namespace ClearWin
                 if (_learningPageActive) UpdateLearningPage();
                 if (_advancedAIPageActive) UpdateAdvancedAIPage();
                 if (_enginePageActive) UpdateEnginePage();
+                _markPhase("pages");
+                // The WebUI push costs ~50 ms. Every 2 ticks (4 s) is enough.
                 try
                 {
-                    if (_webUiHost != null)
+                    if (_webUiHost != null && _tickCounter % 3 == 0)
                     {
                         double liveFps = (_frameTracker != null) ? _frameTracker.CurrentFps : 0;
                         _webUiHost.PushMetrics(_realCpu, _realRam, _realDisk, _realTemp, liveFps, _healthScore, _agent != null ? _agent.Mode.ToString() : "AutoPilot", System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(), _realGpu, _gpuTemp, _netSentSpeed * 8.0 / 1024.0, _netRecvSpeed * 8.0 / 1024.0, _gpuName, GetProcessorDisplayName(), _cachedTotalRamGB);
                     }
                 }
                 catch (Exception ex73) { CWLog.Error("OnTick.WebUi", ex73); }
+                _markPhase("pushMetrics");
                 if (_startupPageActive && _tickCounter % 5 == 0) LoadStartupItems();
                 if (_networkPageActive && _tickCounter % 3 == 0) LoadNetworkInfo();
                 if (_diskPageActive && _tickCounter % 5 == 0) UpdateDiskPage();
                 if (_toolsPageActive && _tickCounter % 5 == 0) UpdateToolsServices();
                 if (_healthPageActive) UpdateHealthPage();
                 try { if (_tickCounter % 10 == 0) WriteDiagLog(); } catch (Exception ex74) { CWLog.Error("MainWindow.Logic", ex74); }
-                if (_mainTickCounter % 5 == 0) CWLog.Info("TickUI", "OnTick elapsed=" + _dbgUi.ElapsedMilliseconds + "ms");
+                _markPhase("maintenance");
+                // CLEARWIN_TICK_PERF=1 logs every tick for a distribution measurement.
+                if (_tickPerfTrace)
+                {
+                    string gcInfo = "gc0=" + (GC.CollectionCount(0) - _gc0AtTick) + " gc2=" + (GC.CollectionCount(2) - _gc2AtTick);
+                    _gc0AtTick = GC.CollectionCount(0);
+                    _gc2AtTick = GC.CollectionCount(2);
+                    CWLog.Info("TickUI", "OnTick elapsed=" + _dbgUi.ElapsedMilliseconds + "ms | " + gcInfo + " | " + (_phaseParts != null ? _phaseParts.ToString() : ""));
+                }
+                else if (_mainTickCounter % 5 == 0) CWLog.Info("TickUI", "OnTick elapsed=" + _dbgUi.ElapsedMilliseconds + "ms");
             } catch (Exception ex75) { CWLog.Error("MainWindow.Logic", ex75); try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cw_catch.txt"), "OnTick exception: " + ex75.ToString() + "\n"); } catch (Exception ex76) { CWLog.Error("MainWindow.Logic", ex76); } }
         }
 
@@ -1690,11 +1741,11 @@ namespace ClearWin
             if (_fullOptStatusTxt != null)
             {
                 _fullOptStatusTxt.Text = on
-                    ? "الحالة: مفعل (تنظيم دوري كل 90 ثانية)"
+                    ? "الحالة: مفعل (تنظيم ذكي: 90 ثانية أثناء اللعب - 10 دقائق على سطح المكتب)"
                     : "الحالة: معطل";
                 _fullOptStatusTxt.Foreground = on ? Theme.GreenBrush : Theme.MutedWhiteBrush;
             }
-            if (on) _agent.ApplyFullSystemOptimization();
+            if (on) _agent.ApplyFullSystemOptimization(true);
             if (on && !restoreOk)
                 ShowToast("وضع الكفاءة الكامل مفعل بدون نقطة استعادة: " + restoreMessage, Theme.Warning);
             else
@@ -1729,7 +1780,7 @@ namespace ClearWin
                         _agent.FullOptimizationMode = true;
                         optChanged = true;
                         _gameModeAutoEnabledFullOptimization = true;
-                        _agent.ApplyFullSystemOptimization();
+                        _agent.ApplyFullSystemOptimization(true);
                     }
                     else
                     {
@@ -1771,7 +1822,7 @@ namespace ClearWin
             {
                 bool on = _agent.FullOptimizationMode;
                 _fullOptStatusTxt.Text = on
-                    ? "الحالة: مفعل (تنظيم دوري كل 90 ثانية)"
+                    ? "الحالة: مفعل (تنظيم ذكي: 90 ثانية أثناء اللعب - 10 دقائق على سطح المكتب)"
                     : "الحالة: معطل";
                 _fullOptStatusTxt.Foreground = on ? Theme.GreenBrush : Theme.MutedWhiteBrush;
             }

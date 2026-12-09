@@ -114,8 +114,10 @@ namespace ClearWin
                 int currentPid = Process.GetCurrentProcess().Id;
 
                 string helperPath = ResolveAndValidateHelperExecutablePath();
+                CWLog.Info("AdminSessionManager", "Elevation requested. helper=" + (helperPath ?? "<null>"));
                 if (string.IsNullOrEmpty(helperPath) || !File.Exists(helperPath))
                 {
+                    CWLog.Warn("AdminSessionManager", "Elevation aborted: helper executable not resolved.");
                     Interlocked.Exchange(ref _elevationInFlight, 0);
                     SetStatus(AdminSessionStatus.HelperFailed, "تعذر العثور على ملف ClearWin.AdminHelper.exe أو فشل التحقق من مساره في التطبيق.");
                     return false;
@@ -139,6 +141,7 @@ namespace ClearWin
                     }
                     catch (Win32Exception w32Ex) when (w32Ex.NativeErrorCode == 1223) // ERROR_CANCELLED (User clicked 'No')
                     {
+                        CWLog.Warn("AdminSessionManager", "Elevation cancelled by the user in the UAC prompt.");
                         SetStatus(AdminSessionStatus.CancelledByUser, "تم إلغاء طلب صلاحيات المسؤول من المستخدم. التطبيق يستمر في العمل بصلاحيات عادية.");
                         ClearWinAuditLogger.Log(
                             "admin.elevation_request",
@@ -203,6 +206,7 @@ namespace ClearWin
                     }
 
                     SetStatus(AdminSessionStatus.Connected, "المساعد الإداري متصل ونشط (صلاحيات مسؤول مؤمنة).");
+                    CWLog.Info("AdminSessionManager", "Admin session connected. helper pid=" + proc.Id);
 
                     ClearWinAuditLogger.Log(
                         "admin.session_started",

@@ -267,6 +267,7 @@ namespace ClearWin.AI
         public int ExpectedParameters;
         public int LoadedParameters;
         public double Trust;
+        public bool FeatureMappingMismatch;
         public List<string> Warnings = new List<string>();
 
         public string Verdict
@@ -289,6 +290,7 @@ namespace ClearWin.AI
             sb.AppendLine("Params   : " + LoadedParameters + " / " + ExpectedParameters +
                           " (" + (Trust * 100).ToString("0.0") + "% recovered), " + SanitizedValues + " non-finite values repaired");
             sb.AppendLine("Verdict  : " + Verdict);
+            if (FeatureMappingMismatch) sb.AppendLine("Mapping  : REJECTED — file belongs to another feature space");
             for (int i = 0; i < Warnings.Count; i++) sb.AppendLine("  ! " + Warnings[i]);
             return sb.ToString();
         }
@@ -338,10 +340,23 @@ namespace ClearWin
         private readonly Random _xavierRandom = new Random(1729); // deterministic fallback
         private readonly Dictionary<string, int> _boostStoppedServices = new Dictionary<string, int>();
 
-        // 9 feature positions — documented so the Python trainer and WebUI stay in sync.
+        // 9 feature positions used by THIS engine (see ApplyNeuralThirdPartyPass).
         // 0 RAM%, 1 CPU%, 2 process private MB (log-scaled), 3 idle%, 4 background flag,
         // 5 known-hog flag, 6 GPU%, 7 pagefile pressure%, 8 hour-of-day (0..1)
         private const int HYBRID_FEATURE_COUNT = 9;
+
+        // The Python trainer / WebUI policy uses a DIFFERENT 9-input order and a
+        // 0..1 scale (RAM%, commit%, CPU%, idle minutes, bloat ratio, critical
+        // flag, disk pressure, trim cooldown, ASPM hazard). The two spaces are
+        // not interchangeable: 0..100 inputs into 0..1 weights produce huge
+        // logits. Every weight file must declare its own mapping, and a file
+        // written for the other space is rejected to rules-only mode.
+        private static readonly string[] HYBRID_FEATURE_ORDER = new string[]
+        {
+            "ram_pct", "cpu_pct", "process_ws_mb_log", "idle_pct", "background_flag",
+            "known_hog_flag", "gpu_pct", "pagefile_pressure_pct", "hour_of_day_pct"
+        };
+        private const string HYBRID_FEATURE_SCALE = "0..100";
         private const int HYBRID_RULE_SHARE_PERCENT = 80;
         private const int HYBRID_NEURAL_SHARE_PERCENT = 20;
         private const int HYBRID_NEURAL_MAX_KILLS = 3;
@@ -414,6 +429,22 @@ namespace ClearWin
                 if (report.PartialBlocks > 0 && report.Trust > 0.80) report.Trust = 0.80;
                 report.Success = report.LoadedParameters > 0;
 
+                // A file whose declared inputs are ordered or scaled for another
+                // consumer must never influence a decision here, even when every
+                // tensor shape happens to match.
+                if (!FeatureMappingMatches(obj, report))
+                {
+                    report.Trust = 0.0;
+                    report.Success = false;
+                    AddLog("ERROR", "HybridAI", "Weight file feature mapping rejected — rules-only mode active.");
+                    CWLog.Error("HybridAI", new InvalidDataException(
+                        "Feature mapping rejected for " + path + ". " + report.Warnings[report.Warnings.Count - 1]));
+                }
+                else
+                {
+                    CWLog.Info("HybridAI", "Feature mapping accepted (0..100 engine order) for " + Path.GetFileName(path));
+                }
+
                 lock (_hybridLock)
                 {
                     _hybridWeights = w;
@@ -434,6 +465,9 @@ namespace ClearWin
                 // Audited weights imply frozen inference — no exceptions.
                 SetInferenceMode(true);
                 AddLog("INFO", "HybridAI", "Audit complete. " + report.Summary().Replace(Environment.NewLine, " | "));
+                CWLog.Info("HybridAI", "Audit: " + report.Verdict + " | params " + report.LoadedParameters + "/" +
+                    report.ExpectedParameters + " | trust " + report.Trust.ToString("0.000") +
+                    " | version " + w.Version + " | mapping " + (report.FeatureMappingMismatch ? "REJECTED" : "OK"));
             }
             catch (Exception ex)
             {
@@ -455,6 +489,49 @@ namespace ClearWin
         {
             object value;
             return obj.TryGetValue(key, out value) ? value : null;
+        }
+
+        /// <summary>
+        /// Compares the mapping the file declares with the mapping this engine
+        /// builds. A file that declares nothing is accepted for compatibility
+        /// (older weight files), but any explicit mismatch is rejected.
+        /// </summary>
+        private static bool FeatureMappingMatches(Dictionary<string, object> obj, HybridAuditReport report)
+        {
+            var declared = HybridJson.Arr(Get(obj, "feature_order"));
+            if (declared != null)
+            {
+                bool same = declared.Count == HYBRID_FEATURE_ORDER.Length;
+                for (int i = 0; same && i < declared.Count; i++)
+                    same = string.Equals(HybridJson.Str(declared[i]), HYBRID_FEATURE_ORDER[i], StringComparison.OrdinalIgnoreCase);
+                if (!same)
+                {
+                    report.FeatureMappingMismatch = true;
+                    var sb = new StringBuilder("feature_order mismatch. file=[");
+                    for (int i = 0; i < declared.Count; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        sb.Append(HybridJson.Str(declared[i]) ?? "?");
+                    }
+                    sb.Append("] engine=[");
+                    for (int i = 0; i < HYBRID_FEATURE_ORDER.Length; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        sb.Append(HYBRID_FEATURE_ORDER[i]);
+                    }
+                    sb.Append("]");
+                    report.Warnings.Add(sb.ToString());
+                }
+            }
+
+            string scale = HybridJson.Str(Get(obj, "feature_scale"));
+            if (!string.IsNullOrEmpty(scale) &&
+                !string.Equals(scale, HYBRID_FEATURE_SCALE, StringComparison.OrdinalIgnoreCase))
+            {
+                report.FeatureMappingMismatch = true;
+                report.Warnings.Add("feature_scale mismatch. file=" + scale + " engine=" + HYBRID_FEATURE_SCALE);
+            }
+            return !report.FeatureMappingMismatch;
         }
 
         /// <summary>
@@ -569,6 +646,13 @@ namespace ClearWin
                     _adaptiveLearningRate = 0.0;   // RL / Double-Q updates stall
                     _explorationRate = 0.0;        // no reward hacking by exploration
                 }
+                else
+                {
+                    // Leaving inference mode must restore learning. Without this,
+                    // the freeze stayed forever and every RL update used lr 0.
+                    _adaptiveLearningRate = 0.15;
+                    _explorationRate = 0.15;
+                }
                 AddLog("INFO", "HybridAI", enabled
                     ? "Inference mode ON — learning rate 0, backpropagation/replay disabled, weights frozen."
                     : "Inference mode OFF (maintenance only).");
@@ -584,6 +668,7 @@ namespace ClearWin
         {
             var w = _hybridWeights;
             if (w == null || input == null) return null;
+            if (_hybridAudit != null && _hybridAudit.FeatureMappingMismatch) return null;
             if (w.LinearWeights == null || w.HiddenWeights == null || w.OutputWeights == null) return null;
 
             var x = new double[HYBRID_FEATURE_COUNT];

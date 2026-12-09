@@ -63,7 +63,8 @@ namespace ClearWin
 
         private static string GetLogFilePath()
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClearWin", "ai_decisions");
+            string dir = TestSandbox.DataRoot("ai_decisions",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClearWin", "ai_decisions"));
             if (!Directory.Exists(dir))
             {
                 try { Directory.CreateDirectory(dir); } catch { }
@@ -244,6 +245,20 @@ namespace ClearWin
             {
                 actionAr = "تفريغ الذاكرة الاحتياطية (Standby List)";
                 loadImpact = "تحرير ذاكرة التخزين المؤقت وتخفيف ضغط RAM بمقدار 300MB - 1.2GB لمنع تقطيع الألعاب";
+            }
+            // Scheduled tasks used to share one label: a disk cleanup was shown as
+            // a memory cleanup because "DiskCleanup" contains "Clean".
+            else if (act.StartsWith("Scheduled_", StringComparison.OrdinalIgnoreCase) &&
+                     act.IndexOf("Disk", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                actionAr = "تنظيف القرص المجدول (Scheduled Disk Cleanup)";
+                loadImpact = "إزالة الملفات المؤقتة وملفات التحديثات القديمة لتحرير مساحة القرص";
+            }
+            else if (act.StartsWith("Scheduled_", StringComparison.OrdinalIgnoreCase) &&
+                     act.IndexOf("Game", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                actionAr = "تحسين إعدادات الألعاب المجدول (Scheduled Game Optimization)";
+                loadImpact = "تجهيز أولويات الألعاب وخطة الطاقة قبل بدء اللعب";
             }
             else if (act.IndexOf("Clean", StringComparison.OrdinalIgnoreCase) >= 0)
             {

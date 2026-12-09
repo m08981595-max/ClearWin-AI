@@ -1050,7 +1050,8 @@ namespace ClearWin
             Instance = this;
             try
             {
-                _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClearWin", "agent");
+                _dataDir = TestSandbox.DataRoot("agent",
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClearWin", "agent"));
             }
             catch (Exception ex) { LogError("Ctor.DataDir", ex); }
             try
@@ -2371,7 +2372,13 @@ namespace ClearWin
                         SmartScheduledTask task = scheduleResult.ReadyTasks[si];
                         decisions.Add(new AgentDecision
                         {
-                            Category = DecisionCategory.MemoryClean,
+                            // Name the category after the task. Every task used to be
+                            // MemoryClean, so a disk cleanup showed as a memory action.
+                            Category = task.Name.IndexOf("Disk", StringComparison.OrdinalIgnoreCase) >= 0
+                                ? DecisionCategory.DiskCleanup
+                                : (task.Name.IndexOf("Game", StringComparison.OrdinalIgnoreCase) >= 0
+                                    ? DecisionCategory.GameBoost
+                                    : DecisionCategory.MemoryClean),
                             Action = "Scheduled_" + task.Name,
                             Confidence = 0.7,
                             Risk = 0.05,
@@ -4095,6 +4102,10 @@ namespace ClearWin
                     RecordDecisionOutcome(d.Action, true);
                     return;
                 }
+                // Measure real execution time. Before this, every AI decision in
+                // ai_decisions.jsonl reported durationMs=0 because
+                // AgentDecision.ExecutionTimeMs was never assigned here.
+                var execTimer = System.Diagnostics.Stopwatch.StartNew();
                 // Record state before execution for journal + rollback
                 string beforePlan = GetCurrentPowerPlan();
                 string beforeGame = _currentState.ActiveProcess ?? "";
@@ -4228,10 +4239,19 @@ namespace ClearWin
                         }
                         else if (d.Action.StartsWith("Scheduled_"))
                         {
-                            if (d.Action.Contains("ProcessOptimization") || d.Action.Contains("Memory"))
+                            bool memoryTask = d.Action.Contains("ProcessOptimization") || d.Action.Contains("Memory");
+                            double scheduledRam = _currentState != null ? _currentState.RamUsage : 0;
+                            // A memory trim below 60% RAM frees nothing useful and only
+                            // drops warm cache, so the scheduled task becomes advisory.
+                            if (memoryTask && scheduledRam >= 60.0)
                                 success = ExecuteMemoryClean();
                             else
+                            {
+                                // Nothing was changed: report it as INFORMATION, not
+                                // as a successful system action.
+                                d.Informational = true;
                                 success = true;
+                            }
                         }
                         else if (d.Action.StartsWith("PredictiveMaintenance_") || d.Action.StartsWith("ForecastPrevent_"))
                         {
@@ -4250,6 +4270,8 @@ namespace ClearWin
                         }
                         break;
                 }
+                execTimer.Stop();
+                d.ExecutionTimeMs = execTimer.ElapsedMilliseconds;
                 // Record cooldown
                 _actionCooldowns[d.Action] = DateTime.Now;
                 // Record journal entry for reversible actions
@@ -4294,7 +4316,7 @@ namespace ClearWin
                 // Informational actions leave no state change to learn from —
                 // a clean "no exception" must not count as a successful
                 // system action (that is the old double-counting bug).
-                if (IsInformationalAction(d.Action)) LogInformationalDecision(d);
+                if (d.Informational || IsInformationalAction(d.Action)) LogInformationalDecision(d);
                 else LogDecisionResult(d, true);
                 AddLog("OK", d.Category.ToString(), "Executed: " + d.Description + " | " + d.Reason);
             }

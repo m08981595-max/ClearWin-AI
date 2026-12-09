@@ -93,3 +93,71 @@ Positive controls that **do** exist in code (`SOURCE-CONFIRMED`, not a substitut
 ---
 
 *This is an honest status report, not a certificate of correctness. Claims not marked `MEASURED` or `SOURCE-CONFIRMED` must not be presented as verified.*
+
+## 8. Closed loop — fixes applied and measured (2026-12-09)
+
+Each item went through change → test → fix → result.
+
+### 8.1 Why the app never ran with administrator rights (`MEASURED`)
+Root cause, read from the log and the build output:
+1. `bin/Debug/net472/ClearWin.AdminHelper.exe` did not exist. `AdminSessionManager.ResolveHelper` returned null, so no process was started at all: `ClearWin.AdminHelper.exe not found in application path`.
+2. `src/AdminHelper/ClearWin.AdminHelper.csproj` wrote its output to a fixed `bin\Release\net472` path, and `ClearWin.csproj` did not build it. A Debug build therefore could never produce the helper.
+3. The helper's `app.manifest` (`requireAdministrator`) was never embedded, because the project did not set `ApplicationManifest`. The shipped helper carried the default `asInvoker` level.
+4. `src/app.manifest` for the main app is `asInvoker` by design: the app elevates through the helper (`Verb="runas"`), not as a whole.
+
+Fixes:
+- Helper `OutputPath` is now `..\..\bin\$(Configuration)\net472\`.
+- `ClearWin.csproj` has a `ProjectReference` to the helper (no assembly reference), so every build produces the helper next to `ClearWin.exe`.
+- Helper csproj sets `<ApplicationManifest>app.manifest</ApplicationManifest>`.
+
+Result: `ClearWin.AdminHelper.exe` (27,648 bytes) is present in `bin/Debug/net472`, and its embedded manifest reports `requireAdministrator`. The next admin action raises one UAC prompt. The UAC consent itself was not clicked, so the elevated session is not yet proven end to end.
+
+### 8.2 Restore point on an unelevated background path (`SOURCE-CONFIRMED`)
+`SystemRestoreHelper.TryCreateRestorePoint` used to skip with `process is not elevated`. It now falls back to the helper action `system.create_restore_point` when `AdminSessionManager.IsAdminConnected` is true.
+
+### 8.3 Tweak script syntax (`MEASURED`)
+`powershell.exe -File tweak_syntax.ps1 Resources\tweaks`: `checked=79 with_errors=1` before, `checked=79 with_errors=0` after.
+The failing script was `ultimate-performance-plan/apply.ps1`: it held Arabic text in UTF-8 without a BOM, so PowerShell 5.1 read it as ANSI and rejected line 13. The file was re-saved as UTF-8 with BOM.
+
+### 8.4 Test suite (`MEASURED`)
+`ClearWin.Tests.csproj` → `bin/tests/Debug/ClearWinTests.exe`: **173 passed, 0 failed, 173 total** (101.5 s), full run, empty sandbox per process.
+Fixes needed for a stable full run:
+- `TestAIEvaluationLabPublic` now calls `SetInferenceMode(false)`; training under the frozen shipping default learned nothing (40% accuracy).
+- `TestAI: Prior Knowledge Pretraining` now uses `new SmartAgent(false)`; in a full run the sandbox already held a trained model, so `ModelNeedsPrior()` was false and no Q-state was seeded.
+
+### 8.5 Runtime check (`MEASURED`)
+App rebuilt and restarted; log shows 0 `[ERROR]` lines after the restart and `HybridAI: Audit: COMPLETE MATCH | trust 1.000 | mapping OK`.
+Open issue: `TickUI: OnTick elapsed=194-457ms` is still logged. The UI thread cost is not fixed.
+
+## 9. Admin session and TickUI cost (`MEASURED`, 2026-12-09)
+
+### 9.1 One admin action executed, session started
+`ClearWin.exe --admin-self-test` requests one elevated session 8 s after start (new diagnostic flag in `Program.cs`). The user approved the Windows UAC prompt.
+Log:
+```
+09:44:02.354 AdminSessionManager: Elevation requested. helper=...\bin\Debug\net472\ClearWin.AdminHelper.exe
+09:44:07.289 AdminSessionManager: Admin session connected. helper pid=6484
+09:44:07.297 Program: Admin self-test result: elevated=True connected=True
+```
+Audit entry: `admin.session_started | AdminHelper | SUCCESS | VERIFIED` in `%LOCALAPPDATA%\ClearWin\audit\`.
+`ClearWin.AdminHelper.exe` ran as PID 6484. The request took about 5 s, which is the time the user needed to answer UAC.
+
+New log lines in `AdminSessionManager.RequestAdminElevationAsync` make the path visible: request, helper path, user cancel, connected.
+
+### 9.2 TickUI cost: 194-457 ms to 56 ms median
+Measurements use the new `CLEARWIN_TICK_PERF=1` flag, which logs every tick instead of every fifth tick. Same machine, app minimized, 45-80 samples.
+| | min | p50 | p90 | p95 | max |
+|---|---|---|---|---|---|
+| before | 172 | 194 | 451 | 545 | 735 |
+| after | 3 | 56 | 226 | 263 | 347 |
+
+Phase timing showed two fixed costs and several avoidable redraws. The changes:
+1. Thermal and GPU temperature counters: one PDH read costs about 35 ms each. They now run every 10 ticks (20 s), and a failed sensor probe waits 30 ticks before it retries. Before this the probe retried on every tick.
+2. `NetworkInterface.GetAllNetworkInterfaces()` + `GetIPv4Statistics()` cost about 40 ms. They now run every 4 ticks (8 s).
+3. GPU 3D engine counters cost about 57 ms per read. They now run every 4 ticks (8 s). `CheckAIProcesses` moved from 5 to 10 ticks.
+4. The WebUI metric push cost 40-60 ms. It now runs every 3 ticks (6 s).
+5. `CircularProgress.SetProgress` built a new `LinearGradientBrush` and a new `PathGeometry` on every tick for 8 rings. The brush is now cached and frozen, and a change under 0.5% is skipped. Rings redraw every 2 ticks and the monitor graphs every 2 ticks.
+6. CPU frequency registry read moved from every tick to every 30 ticks.
+7. `DashboardView` phase marks stay in the code. With `CLEARWIN_TICK_PERF=1` they log the full per-tick breakdown; without it, only a phase of 100 ms or more is logged.
+
+What is left: a stall of 220-350 ms remains every 10-15 s. The phase log shows two sections slow in the same tick (for example s2=230 and s3=192 in one tick) with zero garbage collections. That points to a WPF layout or render pass, not to the code of one section. It is not fixed.

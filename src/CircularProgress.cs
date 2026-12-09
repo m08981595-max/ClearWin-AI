@@ -11,6 +11,12 @@ namespace ClearWin
     {
         private ShapePath _arc;
         private TextBlock _pctText;
+        // A new gradient brush and a new geometry on every tick made WPF re-render
+        // all rings and caused 200 ms spikes. Cache the brush and skip small changes.
+        private static readonly System.Collections.Generic.Dictionary<Color, Brush> _gradCache =
+            new System.Collections.Generic.Dictionary<Color, Brush>();
+        private double _lastPct = -1000;
+        private Color _lastColor = Colors.Transparent;
 
         public CircularProgress(double size, double thickness)
         {
@@ -55,10 +61,21 @@ namespace ClearWin
 
         public void SetProgress(double percent, Color color)
         {
-            var grad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-            grad.GradientStops.Add(new GradientStop(color, 0.0));
-            grad.GradientStops.Add(new GradientStop(Color.FromRgb(34, 211, 238), 1.0));
-            _arc.Stroke = grad;
+            if (Math.Abs(percent - _lastPct) < 0.5 && color == _lastColor) return;
+            _lastPct = percent;
+            _lastColor = color;
+
+            Brush cachedBrush;
+            if (!_gradCache.TryGetValue(color, out cachedBrush))
+            {
+                var grad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+                grad.GradientStops.Add(new GradientStop(color, 0.0));
+                grad.GradientStops.Add(new GradientStop(Color.FromRgb(34, 211, 238), 1.0));
+                grad.Freeze();
+                cachedBrush = grad;
+                _gradCache[color] = cachedBrush;
+            }
+            _arc.Stroke = cachedBrush;
             _pctText.Text = string.Format("{0:F0}%", percent);
 
             double sz = Width;

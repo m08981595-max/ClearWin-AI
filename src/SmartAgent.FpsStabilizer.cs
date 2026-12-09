@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 
 namespace ClearWin
 {
@@ -89,6 +90,7 @@ namespace ClearWin
         // === Full system optimization / stability mode ===
         private bool _fullOptimizationMode = false;
         private DateTime _lastFullOptimization = DateTime.MinValue;
+        private DateTime _lastStandbyPurge = DateTime.MinValue;
         public bool FullOptimizationMode
         {
             get { return _fullOptimizationMode; }
@@ -102,26 +104,59 @@ namespace ClearWin
 
         /// <summary>
         /// Applies the full optimization battery (memory purge + clean + background
-        /// limit + priority boost) through the same decision/safety pipeline, then
-        /// the proactive floor keeps reinforcing. Throttled to once per 90s.
+        /// limit + priority boost) through the same decision/safety pipeline.
+        ///
+        /// The sweep is now need-driven, not purely timed. Trimming working sets and
+        /// purging the standby cache when the PC is idle only throws away useful
+        /// cache and adds disk reads. Measured on 2026-12-09: the old fixed 90 s
+        /// timer ran the whole battery every 90 s on a desktop with RAM 46%.
+        ///   - interval: 90 s while a game runs, 10 min on the desktop
+        ///   - the sweep needs pressure: game, RAM >= 70%, or CPU >= 60%
+        ///   - memory actions only at RAM >= 60%; standby purge at most every 5 min
         /// </summary>
         public string ApplyFullSystemOptimization()
         {
+            return ApplyFullSystemOptimization(false);
+        }
+
+        /// <param name="force">True for a user action: skip the timer and the pressure gate.</param>
+        public string ApplyFullSystemOptimization(bool force)
+        {
             if (_mode == AgentMode.Off || _killSwitchActive || _agentPaused || _pauseTicksRemaining > 0)
                 return "AI off - sweep skipped";
-            if ((DateTime.Now - _lastFullOptimization).TotalSeconds < 90)
-                return "Sweep throttled (90s)";
+
+            bool gaming = _currentState != null && _currentState.IsGame;
+            double ram = _currentState != null ? _currentState.RamUsage : 0;
+            double cpu = _currentState != null ? _currentState.CpuUsage : 0;
+
+            double minSeconds = gaming ? 90.0 : 600.0;
+            if (!force && (DateTime.Now - _lastFullOptimization).TotalSeconds < minSeconds)
+                return "Sweep throttled (" + (int)minSeconds + "s)";
+
+            bool underPressure = gaming || ram >= 70.0 || cpu >= 60.0;
+            if (!force && !underPressure)
+                return "Sweep skipped: no pressure";
+
             try
             {
                 _lastFullOptimization = DateTime.Now;
-                AddLog("INFO", "FullOpt", "Full system optimization sweep started");
-                FpsStabilizerAction[] battery = new FpsStabilizerAction[]
+
+                var battery = new List<FpsStabilizerAction>();
+                // Standby cache is useful: purge only under memory pressure and at
+                // most once per 5 minutes.
+                if ((force || ram >= 60.0) &&
+                    (DateTime.Now - _lastStandbyPurge).TotalSeconds >= 300.0)
                 {
-                    FpsStabilizerAction.PurgeStandby,
-                    FpsStabilizerAction.CleanMemory,
-                    FpsStabilizerAction.LimitBackground,
-                    FpsStabilizerAction.BoostPriority
-                };
+                    battery.Add(FpsStabilizerAction.PurgeStandby);
+                    _lastStandbyPurge = DateTime.Now;
+                }
+                if (force || ram >= 60.0) battery.Add(FpsStabilizerAction.CleanMemory);
+                if (force || cpu >= 30.0 || ram >= 50.0) battery.Add(FpsStabilizerAction.LimitBackground);
+                battery.Add(FpsStabilizerAction.BoostPriority);
+
+                AddLog("INFO", "FullOpt", "Optimization sweep started (" + battery.Count +
+                       " actions, RAM " + ram.ToString("F0") + "%, CPU " + cpu.ToString("F0") +
+                       "%" + (gaming ? ", gaming" : "") + ")");
                 foreach (FpsStabilizerAction a in battery)
                     ExecuteFpsStabilizationDecision(a, 0.9, "full optimization sweep (stability)");
                 AddLog("INFO", "FullOpt", "Full system optimization sweep finished");
@@ -160,9 +195,10 @@ namespace ClearWin
                     FrameDataReliable = frameDataReliable
                 };
                 FpsStabilizerAction action = stab.Update(input);
-                // Full-optimization sweep (throttled to 90s internally)
+                // Need-driven sweep: the timer, the pressure gate and the per-action
+                // cooldowns all live inside ApplyFullSystemOptimization().
                 if (FullOptimizationMode && _mode != AgentMode.Off && !_killSwitchActive && !_agentPaused)
-                    ApplyFullSystemOptimization();
+                    ApplyFullSystemOptimization(false);
                 if (action == FpsStabilizerAction.None) return;
                 // === AI gating: never act while the agent is off/paused/killed ===
                 if (_mode == AgentMode.Off || _killSwitchActive || _agentPaused || _pauseTicksRemaining > 0)

@@ -57,9 +57,9 @@ namespace ClearWin
                 if (_logPath != null) return _logPath;
                 try
                 {
-                    string baseDir = Path.Combine(
+                    string baseDir = TestSandbox.DataRoot("logs", Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "ClearWin", "logs");
+                        "ClearWin", "logs"));
                     if (!Directory.Exists(baseDir)) Directory.CreateDirectory(baseDir);
                     _logDir = baseDir;
                     _logPath = Path.Combine(baseDir, "clearwin.log");

@@ -174,6 +174,25 @@ namespace ClearWin
                     mainWin.Activate();
                     mainWin.ApplyPostBootStabilization();
                 }
+                // Diagnostic flag: --admin-self-test requests one elevated session
+                // 8 s after start, so the admin path can be verified from the log.
+                bool adminSelfTest = false;
+                if (args != null)
+                {
+                    foreach (string a in args)
+                        if (string.Equals(a, "--admin-self-test", StringComparison.OrdinalIgnoreCase)) adminSelfTest = true;
+                }
+                if (adminSelfTest)
+                {
+                    CWLog.Info("Program", "Admin self-test scheduled: one UAC prompt in 8 s.");
+                    System.Threading.Tasks.Task.Run(async delegate
+                    {
+                        await System.Threading.Tasks.Task.Delay(8000);
+                        bool elevated = await AdminSessionManager.RequestAdminElevationAsync();
+                        CWLog.Info("Program", "Admin self-test result: elevated=" + elevated + " connected=" + AdminSessionManager.IsAdminConnected);
+                    });
+                }
+
                 app.Run();
             }
             catch (Exception ex)

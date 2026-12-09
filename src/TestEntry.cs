@@ -20,6 +20,12 @@ namespace ClearWin
             // Never touch the real system during automated tests
             SmartAgent.DisableRealExecution = true;
             Environment.SetEnvironmentVariable("CLEARWIN_TEST_REG_PREFIX", @"SOFTWARE\ClearWin\TestSandbox");
+            // Keep test logs, AI memory and decision records out of the live
+            // %LOCALAPPDATA%\ClearWin folder.
+            string sandbox = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ClearWinTests",
+                System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
+            Environment.SetEnvironmentVariable("CLEARWIN_TEST_MODE", "1");
+            Environment.SetEnvironmentVariable("CLEARWIN_TEST_DATA_DIR", sandbox);
             Console.WriteLine("╔══════════════════════════════════════╗");
             Console.WriteLine("║       ClearWin Unit Tests v2.6      ║");
             Console.WriteLine("╚══════════════════════════════════════╝");
