@@ -7,8 +7,19 @@ $enginePath = Join-Path $PSScriptRoot "..\TweakBackupEngine.ps1"
 if (-not (Test-Path $enginePath)) { $enginePath = Join-Path $PSScriptRoot "TweakBackupEngine.ps1" }
 if (Test-Path $enginePath) { . $enginePath }
 
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Error "This tweak requires Administrator privileges."
+    exit 1
+}
+
 if (Get-Command "Save-NetworkGlobalState" -ErrorAction SilentlyContinue) {
     Save-NetworkGlobalState -TweakName "optimize-network-settings"
+} else {
+    # Applying without a backup leaves undo unable to restore the previous
+    # TCP stack, so the tweak is refused rather than run blind.
+    Write-Error "CRITICAL: TweakBackupEngine not found. Cannot capture the current TCP global state, so this tweak could not be undone. Refusing to apply."
+    exit 1
 }
 
 Write-Host "Applying low-latency TCP network tweaks..."

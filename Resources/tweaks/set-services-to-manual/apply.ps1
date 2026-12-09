@@ -24,9 +24,20 @@ $safeServices = @(
     "shpamsvc"
 )
 
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Error "This tweak requires Administrator privileges."
+    exit 1
+}
+
 Write-Host "ClearWin: Setting non-essential background services to Manual (safe narrow list of $($safeServices.Count) services)..."
 if (Get-Command "Save-ServicesState" -ErrorAction SilentlyContinue) {
     Save-ServicesState -TweakName "set-services-to-manual" -ServiceNames $safeServices
+} else {
+    # undo.ps1 already refuses to run without the engine, so applying here
+    # without a backup would produce a change that can never be rolled back.
+    Write-Error "CRITICAL: TweakBackupEngine not found. Cannot capture the current service start types, so this tweak could not be undone. Refusing to apply."
+    exit 1
 }
 
 $modified = 0

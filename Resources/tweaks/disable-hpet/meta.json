@@ -5,8 +5,8 @@
     "Performance",
     "Gaming"
   ],
-  "restart": false,
-  "warning": "Advanced setting. Removes the useplatformclock boot override; this does not disable the physical HPET timer.",
+  "restart": true,
+  "warning": "Advanced setting. Removes the useplatformclock boot override; this does not disable the physical HPET timer. Takes effect only after a restart. Not verified in an isolated VM.",
   "description": "Removes the forced platform-clock override and returns Windows to normal timer-source selection.",
   "deepDescription": "Runs bcdedit /deletevalue useplatformclock so Windows is not forced to use the platform clock. Results depend on the hardware, firmware, Windows build, and timer configuration; no universal FPS or input-lag improvement is guaranteed."
 }

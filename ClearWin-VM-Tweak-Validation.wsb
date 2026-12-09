@@ -1,0 +1,27 @@
+<Configuration>
+  <!--
+    Windows Sandbox profile for validating the four locked tweaks.
+
+    Requirements: the Containers-DisposableClientVM optional feature must be
+    enabled (elevated) and the machine restarted. Windows Sandbox needs
+    hardware virtualization and comfortably 8 GB of RAM.
+
+    Sandbox state is discarded on close, so a bad BCD value cannot reach the
+    host. That is exactly why these tweaks must be validated here and not on
+    the production machine.
+
+    Usage: open this file, then inside the sandbox run, elevated:
+      powershell -ExecutionPolicy Bypass -File C:\Users\WDAGUtilityAccount\Desktop\ClearWinVM\tools\vm-tweak-validation.ps1 -TweaksRoot C:\Users\WDAGUtilityAccount\Desktop\ClearWinVM\Resources\tweaks
+  -->
+  <VGpu>Disable</VGpu>
+  <Networking>Default</Networking>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <MemoryInMB>4096</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>D:\project\open code\optomize\ClearWin-2.7.2-GlassUI-V21-AI-EXECUTION-CENTER\ClearWin_AI_v2.7.7_Repaired\clearwin_v19_scrollbar_control\_ClearWin_Engine</HostFolder>
+      <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\ClearWinVM</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+</Configuration>

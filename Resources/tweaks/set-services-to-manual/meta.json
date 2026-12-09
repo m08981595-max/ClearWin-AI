@@ -2,6 +2,8 @@
   "title": "Set Services to Manual",
   "name": "set-services-to-manual",
   "category": ["Performance", "Gaming"],
-  "description": "Sets various Windows services to Manual startup type to improve performance.",
-  "deepDescription": "Modifies the startup type of selected Windows services using Set-Service to disable or delay non-essential processes, reducing boot time, CPU usage, RAM consumption, and background activity for improved overall performance."
+  "restart": false,
+  "warning": "Changes the start type of 14 Windows services. XblAuthManager, XblGameSave and XboxNetApiSvc affect Xbox Live sign-in and cloud game saves; SharedAccess affects Internet Connection Sharing. Not verified in an isolated VM.",
+  "description": "Sets 14 selected Windows services to Manual startup so they no longer start automatically at boot.",
+  "deepDescription": "Modifies the startup type of a fixed list of services using Set-Service: DiagTrack, dmwappushservice, WerSvc, RemoteRegistry, RetailDemo, MapsBroker, SharedAccess, Fax, XblAuthManager, XblGameSave, XboxNetApiSvc, AJRouter, AssignedAccessManagerSvc and shpamsvc. The intended effect is a shorter boot and less background activity. The actual gain depends on which of these services exist on the edition and on what the user runs; services that are genuinely needed will still start on demand, but features that depend on them may behave differently. The previous start type of every service is recorded so the change can be rolled back exactly."
 }

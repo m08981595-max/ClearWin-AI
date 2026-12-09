@@ -2,7 +2,8 @@
   "title": "Disable Dynamic Ticking",
   "name": "disable-dynamic-ticking",
   "category": "Performance",
-  "warning": "May increase power consumption",
-  "description": "Improves system responsiveness and reduces latency by disabling dynamic timer ticks.",
-  "deepDescription": "Disables Windows Dynamic Ticking by setting disabledynamictick to yes using bcdedit, which prevents the system timer from stopping to reduce input latency and improve responsivenes"
+  "restart": true,
+  "warning": "Modifies live BCD boot configuration and takes effect only after a restart. May increase power consumption. Not verified in an isolated VM.",
+  "description": "Prevents the system timer from stopping by setting disabledynamictick to yes in the boot configuration.",
+  "deepDescription": "Runs bcdedit /set disabledynamictick yes so the system timer keeps ticking instead of halting when the CPU is idle. The commonly claimed benefit is lower input latency; the effect depends on the hardware, firmware and Windows build, and no universal improvement is guaranteed. This change alters boot data and requires a restart to take effect."
 }
