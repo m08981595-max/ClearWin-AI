@@ -4855,6 +4855,84 @@ namespace ClearWin
             Assert(!json.Contains("NaN") && !json.Contains("Infinity"), "No NaN may reach the UI payload");
         }
 
+        /// <summary>
+        /// The real Capture() must return live hardware values, not an empty
+        /// snapshot. Every other probe test feeds synthetic snapshots into the
+        /// pure maths, so this is the only test that touches the P/Invoke and
+        /// the performance counters.
+        ///
+        /// This exists because the P/Invoke was declared as NativeMemStatus
+        /// with no EntryPoint, while kernel32 exports GlobalMemoryStatusEx.
+        /// The call threw EntryPointNotFoundException, Capture()'s catch
+        /// swallowed it, and every metric came back null - while the sampler
+        /// still counted samples and still wrote well-formed records. The
+        /// suite was fully green and the measurement layer was dead.
+        /// </summary>
+        public static void TestOutcomeProbeCaptureReadsRealHardwarePublic()
+        {
+            var s = OutcomeProbe.Capture();
+            Assert(s.V != null && s.Has != null, "Capture must return populated arrays");
+
+            // Memory comes from GlobalMemoryStatusEx. If the entry point is
+            // wrong this is the assertion that fails.
+            Assert(s.Has[OutcomeProbe.M_AVAIL_RAM_MB],
+                "avail_ram_mb must be measured: the GlobalMemoryStatusEx entry point must resolve");
+            Assert(s.V[OutcomeProbe.M_AVAIL_RAM_MB] > 0,
+                "available RAM must be positive, got " + s.V[OutcomeProbe.M_AVAIL_RAM_MB]);
+            Assert(s.V[OutcomeProbe.M_AVAIL_RAM_MB] < 1048576,
+                "available RAM must be plausible (< 1 TB), got " + s.V[OutcomeProbe.M_AVAIL_RAM_MB]);
+
+            Assert(s.Has[OutcomeProbe.M_COMMIT_PCT], "commit_pct must be measured");
+            Assert(s.V[OutcomeProbe.M_COMMIT_PCT] > 0 && s.V[OutcomeProbe.M_COMMIT_PCT] <= 100,
+                "commit_pct must be a percentage, got " + s.V[OutcomeProbe.M_COMMIT_PCT]);
+
+            // Counters. These are environment-dependent, so assert that the
+            // counter resolved rather than a specific value.
+            Assert(s.Has[OutcomeProbe.M_CPU_PCT], "cpu_pct counter must resolve");
+            Assert(s.V[OutcomeProbe.M_CPU_PCT] >= 0 && s.V[OutcomeProbe.M_CPU_PCT] <= 100,
+                "cpu_pct must be a percentage, got " + s.V[OutcomeProbe.M_CPU_PCT]);
+            Assert(s.Has[OutcomeProbe.M_PAGE_FAULTS], "page_faults_per_sec counter must resolve");
+            Assert(s.Has[OutcomeProbe.M_CTX_SWITCHES], "ctx_switches_per_sec counter must resolve");
+
+            // A counter that resolves must actually carry its value. Read()
+            // used to have its return discarded, so Has[] said "measured"
+            // while V[] held the Empty() default of 0.0. On a running machine
+            // page faults and context switches are never exactly zero, so a
+            // zero here means the value was dropped, not that the machine is
+            // idle. This is the assertion that catches that class of bug.
+            Assert(s.V[OutcomeProbe.M_PAGE_FAULTS] > 0,
+                "page_faults_per_sec must carry a real value, got " + s.V[OutcomeProbe.M_PAGE_FAULTS]);
+            Assert(s.V[OutcomeProbe.M_CTX_SWITCHES] > 0,
+                "ctx_switches_per_sec must carry a real value, got " + s.V[OutcomeProbe.M_CTX_SWITCHES]);
+
+            // Taking a second sample a moment later must differ from the
+            // first. A stuck counter reads the same value forever, which would
+            // make every pre/post delta exactly zero and every reward zero.
+            Thread.Sleep(600);
+            var s2 = OutcomeProbe.Capture();
+            Assert(s2.Has[OutcomeProbe.M_PAGE_FAULTS], "second sample must also resolve");
+            Assert(s2.V[OutcomeProbe.M_PAGE_FAULTS] != s.V[OutcomeProbe.M_PAGE_FAULTS]
+                || s2.V[OutcomeProbe.M_CTX_SWITCHES] != s.V[OutcomeProbe.M_CTX_SWITCHES],
+                "two samples 600 ms apart must not be identical; counters appear stuck");
+
+            // No metric may be NaN or infinite: a NaN would poison the reward
+            // sum and then the JSON payload.
+            for (int m = 0; m < OutcomeProbe.METRIC_COUNT; m++)
+            {
+                double v = s.V[m];
+                Assert(!double.IsNaN(v) && !double.IsInfinity(v),
+                    "metric " + OutcomeProbe.MetricNames[m] + " must be finite, got " + v);
+            }
+
+            // frame_time_ms and cpu_temp_c are only measured when a state
+            // provider is attached, and no provider is attached here. They
+            // must be absent, not invented.
+            Assert(!s.Has[OutcomeProbe.M_FRAME_MS],
+                "frame_time_ms must stay unmeasured with no state provider attached");
+            Assert(!s.Has[OutcomeProbe.M_CPU_TEMP_C],
+                "cpu_temp_c must stay unmeasured with no state provider attached");
+        }
+
         // --- helpers ------------------------------------------------------
 
         private static OutcomeProbe.MetricSnapshot Snap(double ramMb, double cpu, double dpc, double isr)

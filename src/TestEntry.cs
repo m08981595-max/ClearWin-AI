@@ -219,6 +219,7 @@ namespace ClearWin
             Run("Shadow: Rejects Wrong Feature Mapping", UnitTests.TestShadowEvaluatorRejectsWrongMappingPublic);
             Run("Outcome: Impact Aggregate Is Honest", UnitTests.TestOutcomeProbeImpactAggregatePublic);
             Run("Outcome: Read Records Is Tolerant", UnitTests.TestOutcomeProbeReadRecordsIsTolerantPublic);
+            Run("Outcome: Capture Reads Real Hardware", UnitTests.TestOutcomeProbeCaptureReadsRealHardwarePublic);
 
             _sw.Stop();
             Console.WriteLine();

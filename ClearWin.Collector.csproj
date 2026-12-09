@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Headless drift-baseline collector for stage A4.
+
+       Why this exists: OutcomeProbe is a public static class with no WPF
+       dependency, but until now it could only run inside the GUI app. The
+       drift baseline it needs (BASELINE_CONTROL_COUNT = 15 control windows)
+       requires ~45 s of wall clock per window, so collecting it by hand
+       through the UI is impractical.
+
+       This project compiles the probe and its three dependencies directly
+       and drives CONTROL windows only. A control window executes nothing:
+       it samples the same ten metrics for the same durations as an action
+       window and records the natural drift. Nothing on the system is
+       changed, which is what makes this safe to run unattended.
+
+       It deliberately does NOT collect action windows. An action window is
+       only meaningful when a real action was really applied, and applying
+       the agent's actions means changing the user's machine. That is a
+       decision for the user, not for this tool.
+
+       Output goes to %LOCALAPPDATA%\ClearWin\outcomes\outcomes.jsonl, the
+       same file the app writes, because that is the file the trainer and
+       the UI read. CLEARWIN_TEST_MODE is left unset on purpose. -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>ClearWin.Collector</AssemblyName>
+    <RootNamespace>ClearWin</RootNamespace>
+    <StartupObject>ClearWin.CollectorProgram</StartupObject>
+    <LangVersion>7.3</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <BaseOutputPath>bin\collector\</BaseOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net472" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="src\CollectorProgram.cs" />
+    <Compile Include="src\OutcomeProbe.cs" />
+    <Compile Include="src\AgentModels.cs" />
+    <Compile Include="src\CWLog.cs" />
+    <Compile Include="src\TestSandbox.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Management" />
+  </ItemGroup>
+
+</Project>

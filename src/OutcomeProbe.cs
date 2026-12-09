@@ -394,7 +394,13 @@ namespace ClearWin
             public ulong ullAvailExtendedVirtual;
         }
 
-        [DllImport("kernel32.dll", SetLastError = true)]
+        // The managed name is NativeMemStatus, but kernel32 exports the
+        // function as GlobalMemoryStatusEx. Without EntryPoint the loader
+        // looks for an export literally named "NativeMemStatus", fails with
+        // EntryPointNotFoundException, and Capture()'s outer catch swallowed
+        // it - so every metric came back null while the sampler still counted
+        // samples. Records looked well-formed and were entirely empty.
+        [DllImport("kernel32.dll", EntryPoint = "GlobalMemoryStatusEx", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool NativeMemStatus(ref MemStatus lpBuffer);
 
@@ -487,12 +493,17 @@ namespace ClearWin
                     }
                 }
 
-                Read(_pcFaults, s.Has, M_PAGE_FAULTS);
-                Read(_pcCpu, s.Has, M_CPU_PCT);
-                Read(_pcDpc, s.Has, M_DPC_PCT);
-                Read(_pcIsr, s.Has, M_ISR_PCT);
-                Read(_pcDiskQueue, s.Has, M_DISK_QUEUE);
-                Read(_pcCtx, s.Has, M_CTX_SWITCHES);
+                // Read() returns the measured value and sets Has[idx]; the
+                // return must be stored or the slot keeps its Empty() default
+                // of 0.0. Discarding it made every counter metric read exactly
+                // zero while Has[] reported it as measured - so records looked
+                // valid, carried no NaN, and described nothing.
+                s.V[M_PAGE_FAULTS] = Read(_pcFaults, s.Has, M_PAGE_FAULTS);
+                s.V[M_CPU_PCT] = Read(_pcCpu, s.Has, M_CPU_PCT);
+                s.V[M_DPC_PCT] = Read(_pcDpc, s.Has, M_DPC_PCT);
+                s.V[M_ISR_PCT] = Read(_pcIsr, s.Has, M_ISR_PCT);
+                s.V[M_DISK_QUEUE] = Read(_pcDiskQueue, s.Has, M_DISK_QUEUE);
+                s.V[M_CTX_SWITCHES] = Read(_pcCtx, s.Has, M_CTX_SWITCHES);
 
                 var provider = _stateProvider;
                 if (provider != null)
@@ -963,6 +974,11 @@ namespace ClearWin
                 r.Reward = ReadJsonNumber(line, "reward");
                 r.Confidence = ReadJsonNumber(line, "confidence");
                 r.ControlCount = (int)ReadJsonNumber(line, "control_count");
+                // Sample counts must survive the round trip. Confidence is
+                // derived from them, so dropping them made every re-read
+                // record look like it had no samples at all.
+                r.PreSamples = (int)ReadJsonNumber(line, "pre_samples");
+                r.PostSamples = (int)ReadJsonNumber(line, "post_samples");
 
                 double[] pre = ReadJsonArray(line, "pre");
                 double[] post = ReadJsonArray(line, "post");
