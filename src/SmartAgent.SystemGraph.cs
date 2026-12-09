@@ -6,6 +6,19 @@ using System.Linq;
 
 namespace ClearWin
 {
+    // =====================================================================
+    // SystemGraph — a labelled graph of system components plus per-process
+    // resource profiles.
+    //
+    // FORMERLY SmartAgent.WorldModel.cs. A world model in the ML sense predicts
+    // how the environment responds to an action. This file does not: it records
+    // named nodes (CPU, RAM, services, processes) and weighted edges between
+    // them, keeps a per-process CPU/RAM history, and computes a correlation
+    // matrix over those series. It describes the machine; it does not model it.
+    //
+    // The graph is real and is consumed by the UI (node/edge counts) and by the
+    // dependency-aware decision path. The name now says what it is.
+    // =====================================================================
     public partial class SmartAgent
     {
         private WorldModel _worldModel;

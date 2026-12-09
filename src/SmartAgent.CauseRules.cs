@@ -6,6 +6,24 @@ using System.Linq;
 
 namespace ClearWin
 {
+    // =====================================================================
+    // CauseRules — symptom-to-cause lookup with a running confidence counter.
+    //
+    // FORMERLY SmartAgent.CausalAI.cs. That name claimed causal inference.
+    // This file does not do causal inference: there is no intervention, no
+    // counterfactual and no do-calculus anywhere in it. BuildCausalChain walks
+    // a fixed if/else table from a symptom to a hand-written set of candidate
+    // causes, and EvaluateCausalRule is a switch over threshold comparisons
+    // (CpuAbove, RamAbove, TempAbove, ...). The only thing that changes over
+    // time is a per-cause success counter used as a confidence estimate.
+    //
+    // It is a useful diagnostic heuristic and it is named as one.
+    //
+    // NOTE: LearnCausalOutcome, which updates the confidence counters, has no
+    // caller. The confidence values therefore never move from their hardcoded
+    // defaults. The method names are kept for API compatibility; the file name
+    // is not.
+    // =====================================================================
     public partial class SmartAgent
     {
         private List<CausalChain> _causalChains = new List<CausalChain>();

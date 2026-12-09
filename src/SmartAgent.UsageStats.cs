@@ -6,6 +6,18 @@ using System.Linq;
 
 namespace ClearWin
 {
+    // =====================================================================
+    // UsageStats — hourly performance averages and per-application counters.
+    //
+    // FORMERLY SmartAgent.PerformanceDNA.cs. There is no encoding, fingerprint
+    // or signature here. CollectDNASample appends a sample and RebuildDNAProfile
+    // buckets them by hour of day, while a few dictionaries count application
+    // frequency and average FPS/CPU/temperature. That is descriptive
+    // statistics over a time series.
+    //
+    // The public method names still carry the old vocabulary for API
+    // compatibility. The file name does not.
+    // =====================================================================
     public partial class SmartAgent
     {
         // === Performance DNA Fields ===

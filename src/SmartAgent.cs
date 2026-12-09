@@ -1115,7 +1115,6 @@ namespace ClearWin
             if (_loadPersistedMLModel) InitializeMLModel(); else InitializeMLModelFresh();
             InitializeWindowsOptimizationAI();
             InitializeFpsStabilizer();
-            InitializeMetaLearning();
             InitializeAdvancedFeatures();
             InitializePredictiveMaintenance();
             InitializeResourceForecasting();
@@ -2274,29 +2273,12 @@ namespace ClearWin
             // === Professional Expert System recommendation ===
             try { IntegrateRuleEngineDecisions(decisions); }
             catch (Exception ex) { LogError("AnalyzeAndDecide", ex); CWLog.Error("RuleEngine.Analyze", ex); }
-            // === Meta-Learning: cross-profile transfer recommendation ===
-            try
-            {
-                string metaAction = GetMetaRecommendation();
-                if (metaAction != null)
-                {
-                    double metaConf = GetMetaConfidence();
-                    if (metaConf > 0.55)
-                    {
-                        var metaDecision = new AgentDecision();
-                        metaDecision.Action = metaAction;
-                        metaDecision.Category = MLActionToCategory(metaAction);
-                        metaDecision.Description = "Meta-Learning: " + metaAction;
-                        metaDecision.Reason = string.Format("Meta confidence: {0:F0}% (cross-session knowledge)", metaConf * 100);
-                        metaDecision.Confidence = metaConf;
-                        metaDecision.Safety = DecisionSafety.Safe;
-                        metaDecision.Impact = 4;
-                        decisions.Add(metaDecision);
-                    }
-                }
-            }
-            catch (Exception ex) { LogError("AnalyzeAndDecide", ex); }
-            // === World Model: dependency-aware decisions ===
+            // The "Meta-Learning" branch used to sit here. RecordMetaOutcome was
+            // never called from anywhere, so the profile table stayed empty,
+            // GetMetaRecommendation always returned null, and this branch never
+            // produced a decision. The module was removed rather than renamed:
+            // a feature that has never fired is not a heuristic, it is dead code.
+            // === System graph: dependency-aware decisions ===
             try
             {
                 var wmDecisions = GetWorldModelDecisions();

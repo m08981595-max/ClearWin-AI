@@ -4,6 +4,23 @@ using System.Diagnostics;
 
 namespace ClearWin
 {
+    // =====================================================================
+    // ImpactEstimate — a linear benefit/risk score over predicted deltas.
+    //
+    // FORMERLY SmartAgent.DigitalTwin.cs. A digital twin simulates the real
+    // system and answers what-if questions against the simulation. This file
+    // does not simulate anything: CalculateSimulatedBenefit and
+    // CalculateSimulatedRisk are weighted sums over predicted deltas, and
+    // ShouldExecuteSimulation is three threshold comparisons. The 'prediction'
+    // is a formula, not a model of the machine.
+    //
+    // It is still a useful safety gate and is used on the thermal path. It is
+    // named for what it computes.
+    //
+    // The AI FPS predictor that used to live here was removed: it was a
+    // hardcoded tier table multiplied by three hand-written factors, it
+    // recommended graphics settings from that number, and it had no caller.
+    // =====================================================================
     public partial class SmartAgent
     {
         // ===================== DIGITAL TWIN =====================
@@ -182,55 +199,6 @@ namespace ClearWin
             // Execute if confidence is high enough
             if (simulation.Confidence > 0.8 && simulation.PredictedOverallBenefit > -5) return true;
             return false;
-        }
-
-        // ===================== AI FPS PREDICTOR =====================
-        private Dictionary<string, FPSPrediction> _gameFpsPredictions = new Dictionary<string, FPSPrediction>();
-
-        public FPSPrediction PredictGameFPS(string gameName)
-        {
-            var prediction = new FPSPrediction();
-            prediction.GameName = gameName;
-            prediction.PredictedAt = DateTime.Now;
-            
-            lock (_stateLock)
-            {
-                if (_currentState == null) return prediction;
-                
-                // Base prediction from hardware tier
-                switch (_deviceProfile.PerformanceTier)
-                {
-                    case 4: prediction.BaseFps = 120; break; // Enthusiast
-                    case 3: prediction.BaseFps = 90; break;  // High
-                    case 2: prediction.BaseFps = 60; break;  // Medium
-                    case 1: prediction.BaseFps = 35; break;  // Low
-                }
-                
-                // Adjust for current system load
-                double loadFactor = 1.0 - (_currentState.CpuUsage / 200.0);
-                double ramFactor = _currentState.RamUsage < 80 ? 1.0 : 0.85;
-                double thermalFactor = _currentState.CpuTemp < 75 ? 1.0 : _currentState.CpuTemp < 85 ? 0.9 : 0.75;
-                
-                prediction.PredictedFps = prediction.BaseFps * loadFactor * ramFactor * thermalFactor;
-                
-                // Identify bottleneck
-                if (_currentState.CpuUsage > 85) prediction.Bottleneck = "CPU";
-                else if (_currentState.GpuUsage > 90) prediction.Bottleneck = "GPU";
-                else if (_currentState.RamUsage > 85) prediction.Bottleneck = "RAM";
-                else if (_currentState.DiskUsage > 90) prediction.Bottleneck = "Disk";
-                else prediction.Bottleneck = "None";
-                
-                // Best settings suggestion
-                if (prediction.PredictedFps < 30) prediction.RecommendedSettings = "Low settings, 720p";
-                else if (prediction.PredictedFps < 60) prediction.RecommendedSettings = "Medium settings, 1080p";
-                else if (prediction.PredictedFps < 90) prediction.RecommendedSettings = "High settings, 1080p";
-                else prediction.RecommendedSettings = "Ultra settings, 1440p+";
-                
-                // Store prediction
-                _gameFpsPredictions[gameName] = prediction;
-            }
-            
-            return prediction;
         }
 
         // ===================== AI ROOT CAUSE ANALYSIS =====================
@@ -473,7 +441,6 @@ namespace ClearWin
 
         // Public accessors
         public List<RootCause> GetRootCauses() { return _rootCauses; }
-        public Dictionary<string, FPSPrediction> GetFpsPredictions() { return _gameFpsPredictions; }
     }
 
     // ===================== DIGITAL TWIN MODELS =====================
@@ -502,18 +469,6 @@ namespace ClearWin
             SimulatedAt = DateTime.Now;
             Confidence = 0.5;
         }
-    }
-
-    public class FPSPrediction
-    {
-        public string GameName;
-        public double BaseFps;
-        public double PredictedFps;
-        public string Bottleneck;
-        public string RecommendedSettings;
-        public DateTime PredictedAt;
-
-        public FPSPrediction() { PredictedAt = DateTime.Now; }
     }
 
     public class RootCause

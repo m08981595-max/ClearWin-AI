@@ -1405,7 +1405,7 @@ namespace ClearWin
                         AddLog("ML", "DRIFT_ALERT", driftSummary);
                     }
                 }
-                if (_tickCount % 600 == 0) { SaveMLModel(); SaveMetaProfiles(); }
+                if (_tickCount % 600 == 0) { SaveMLModel(); }
             }
         }
 

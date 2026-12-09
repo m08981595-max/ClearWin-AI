@@ -6,6 +6,18 @@ using System.Linq;
 
 namespace ClearWin
 {
+    // =====================================================================
+    // TimeOfDay — a day-of-week by hour-of-day usage bucket map.
+    //
+    // FORMERLY SmartAgent.SeasonalLearning.cs. 'Seasonal' suggests multi-month
+    // patterns; the map is keyed by day of week and hour of day, so its real
+    // resolution is a weekly routine. DetectSeason buckets the current time and
+    // looks up a fixed strategy for that bucket. Nothing is learned per season
+    // beyond counting samples per bucket.
+    //
+    // The public method names are kept for API compatibility; the file name is
+    // not.
+    // =====================================================================
     public partial class SmartAgent
     {
         // === Seasonal Learning Fields ===
