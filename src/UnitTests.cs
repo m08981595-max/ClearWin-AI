@@ -4387,6 +4387,246 @@ namespace ClearWin
                 agent1.DisableSimulation();
             }
         }
+
+        // ------------------------------------------------------------------
+        // OutcomeProbe — measured ground truth
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// The median must resist a single outlier, because one scheduler
+        /// spike or GC pause inside a 15-second window would otherwise
+        /// dominate the whole measurement.
+        /// </summary>
+        public static void TestOutcomeProbeMedianPublic()
+        {
+            var odd = new List<double> { 5, 1, 9, 3, 7 };
+            Assert(Math.Abs(OutcomeProbe.Median(odd) - 5.0) < 1e-9, "Median of odd set is the middle value");
+
+            var even = new List<double> { 1, 2, 3, 4 };
+            Assert(Math.Abs(OutcomeProbe.Median(even) - 2.5) < 1e-9, "Median of even set averages the two middle values");
+
+            // One spike must not move the result.
+            var spiked = new List<double> { 10, 10, 10, 10, 10, 10, 10, 10, 99999 };
+            Assert(Math.Abs(OutcomeProbe.Median(spiked) - 10.0) < 1e-9, "A single outlier must not move the median");
+
+            Assert(Math.Abs(OutcomeProbe.Median(new List<double>()) - 0.0) < 1e-9, "Empty input yields 0");
+            Assert(OutcomeProbe.Median(null) == 0.0, "Null input yields 0");
+        }
+
+        /// <summary>
+        /// An action that improves a metric the system was already drifting
+        /// toward must score zero. This is the whole point of the control
+        /// window: without it, natural drift is credited to the action.
+        /// </summary>
+        public static void TestOutcomeProbeDriftCancelsFakeImprovementPublic()
+        {
+            // Control windows show available RAM naturally rising by 500 MB
+            // per window (something else on the machine is freeing memory).
+            var controls = new List<OutcomeProbe.OutcomeRecord>();
+            for (int i = 0; i < 6; i++)
+            {
+                var c = OutcomeProbe.BuildRecord("control", "", "",
+                    Phase(4000, 50, 40, 30), Phase(4500, 50, 40, 30), null);
+                controls.Add(c);
+            }
+            var baseline = OutcomeProbe.BuildBaseline(controls);
+            Assert(baseline.ControlCount == 6, "Baseline counted the control windows");
+
+            // The action produced exactly the same 500 MB rise. Its adjusted
+            // RAM delta must be ~0, not +1 scale unit.
+            var act = OutcomeProbe.BuildRecord("action", "TrimWorkingSets", "d1",
+                Phase(4000, 50, 40, 30), Phase(4500, 50, 40, 30), baseline);
+
+            Assert(act.Has[OutcomeProbe.M_AVAIL_RAM_MB], "Available RAM was measured");
+            // 500 MB of a 512 MB scale unit. Not 1.0: the scale is a chosen
+            // reference point, not a divisor of the measurement.
+            Assert(Math.Abs(act.RawDelta[OutcomeProbe.M_AVAIL_RAM_MB] - (500.0 / 512.0)) < 1e-6,
+                "Raw RAM delta must be 500 MB expressed in 512 MB scale units");
+            Assert(Math.Abs(act.Adjusted[OutcomeProbe.M_AVAIL_RAM_MB]) < 1e-6,
+                "Drift-adjusted RAM delta must be ~0 when the action only matched natural drift");
+        }
+
+        /// <summary>
+        /// The same measurement must score positively when there is no
+        /// natural drift to explain it. This is the control for the test
+        /// above: if drift cancellation were broken in the other direction
+        /// (subtracting nothing) both tests would pass and the probe would
+        /// be useless.
+        /// </summary>
+        public static void TestOutcomeProbeRealImprovementSurvivesDriftPublic()
+        {
+            // Controls show a flat system.
+            var controls = new List<OutcomeProbe.OutcomeRecord>();
+            for (int i = 0; i < 6; i++)
+                controls.Add(OutcomeProbe.BuildRecord("control", "", "",
+                    Phase(4000, 50, 40, 30), Phase(4000, 50, 40, 30), null));
+            var baseline = OutcomeProbe.BuildBaseline(controls);
+
+            var act = OutcomeProbe.BuildRecord("action", "TrimWorkingSets", "d2",
+                Phase(4000, 50, 40, 30), Phase(4500, 50, 40, 30), baseline);
+
+            Assert(act.Adjusted[OutcomeProbe.M_AVAIL_RAM_MB] > 0.5,
+                "A real improvement with no competing drift must survive");
+            Assert(act.Reward > 0.0, "Reward must be positive for a genuine improvement");
+        }
+
+        /// <summary>
+        /// A metric that got worse must produce a negative adjusted delta,
+        /// so the probe can punish an action that hurts.
+        /// </summary>
+        public static void TestOutcomeProbePenalisesRegressionPublic()
+        {
+            var controls = new List<OutcomeProbe.OutcomeRecord>();
+            for (int i = 0; i < 6; i++)
+                controls.Add(OutcomeProbe.BuildRecord("control", "", "",
+                    Phase(4000, 50, 40, 30), Phase(4000, 50, 40, 30), null));
+            var baseline = OutcomeProbe.BuildBaseline(controls);
+
+            // Available RAM fell by 1000 MB and CPU rose by 10 points.
+            var act = OutcomeProbe.BuildRecord("action", "BadAction", "d3",
+                Phase(4000, 50, 40, 30), Phase(3000, 60, 40, 30), baseline);
+
+            Assert(act.Adjusted[OutcomeProbe.M_AVAIL_RAM_MB] < -1.0, "Losing RAM must be negative");
+            Assert(act.Adjusted[OutcomeProbe.M_CPU_PCT] < -0.5, "Rising CPU must be negative");
+            Assert(act.Reward < 0.0, "A regression must yield a negative reward");
+        }
+
+        /// <summary>
+        /// Reward stays inside [-1, 1] and confidence rises with more samples
+        /// and more controls. A trainer must be able to filter on confidence,
+        /// so the value has to actually vary.
+        /// </summary>
+        public static void TestOutcomeProbeRewardBoundsAndConfidencePublic()
+        {
+            var thin = OutcomeProbe.BuildRecord("action", "A", "d",
+                Phase(4000, 50, 40, 30), Phase(4000, 50, 40, 30), null);
+            var rich = OutcomeProbe.BuildRecord("action", "A", "d",
+                PhaseN(4000, 50, 40, 30, 40), PhaseN(4500, 50, 40, 30, 40),
+                OutcomeProbe.BuildBaseline(ManyControls(8, 4000, 50, 40, 30)));
+
+            Assert(thin.Reward >= -1.0 && thin.Reward <= 1.0, "Reward must be clipped to [-1, 1]");
+            Assert(rich.Reward >= -1.0 && rich.Reward <= 1.0, "Reward must be clipped to [-1, 1]");
+            Assert(rich.Confidence > thin.Confidence,
+                "More samples and a control baseline must raise confidence (thin=" + thin.Confidence.ToString("F2")
+                + " rich=" + rich.Confidence.ToString("F2") + ")");
+            Assert(thin.Confidence < 0.6, "A record with no baseline must not claim high confidence");
+
+            // An extreme swing must still clip.
+            var extreme = OutcomeProbe.BuildRecord("action", "A", "d",
+                Phase(0, 0, 0, 0), Phase(999999, 0, 0, 0), null);
+            Assert(extreme.Reward <= 1.0 && extreme.Reward >= -1.0, "Extreme swings must clip");
+        }
+
+        /// <summary>
+        /// The record must serialise every metric slot and mark unavailable
+        /// ones as null, so the offline trainer can tell "measured zero" from
+        /// "not measured".
+        /// </summary>
+        public static void TestOutcomeProbeSerialisationPublic()
+        {
+            var rec = OutcomeProbe.BuildRecord("action", "Trim", "d9",
+                Phase(4000, 50, 40, 30), Phase(4500, 50, 40, 30), null);
+            string json = rec.ToJson();
+
+            Assert(json.StartsWith("{") && json.EndsWith("}"), "Record serialises as one JSON object");
+            Assert(json.Contains("\"kind\":\"action\""), "Kind is recorded");
+            Assert(json.Contains("\"action\":\"Trim\""), "Action is recorded");
+            Assert(json.Contains("\"decision_id\":\"d9\""), "Decision id is recorded");
+            Assert(json.Contains("\"metric_order\":"), "Metric order is declared in the record");
+            Assert(json.Contains("avail_ram_mb"), "Metric names travel with the record");
+            Assert(json.Contains("\"pre\":["), "Pre phase is serialised");
+            Assert(json.Contains("\"adjusted\":["), "Adjusted delta is serialised");
+            // Frame time and temperature were never supplied, so they must be
+            // null rather than a misleading 0.
+            Assert(json.Contains("null"), "Unavailable metrics serialise as null");
+            Assert(!json.Contains("NaN") && !json.Contains("Infinity"), "No NaN or Infinity may reach the log");
+        }
+
+        /// <summary>
+        /// The full loop must actually write a file. A pure-math probe that
+        /// never produces data would let the training stage fail silently
+        /// weeks later.
+        /// </summary>
+        public static void TestOutcomeProbeEndToEndWritesRecordPublic()
+        {
+            bool prev = OutcomeProbe.Enabled;
+            try
+            {
+                OutcomeProbe.Enabled = true;
+                string id = OutcomeProbe.BeginAction("e2e-decision", "ProbeSelfTest", 1200, 1200);
+                Assert(!string.IsNullOrEmpty(id), "BeginAction must return a window id");
+                Thread.Sleep(900);
+                OutcomeProbe.MarkActionApplied(id);
+
+                string path = Path.Combine(
+                    Environment.GetEnvironmentVariable("CLEARWIN_TEST_DATA_DIR") ?? Path.GetTempPath(),
+                    "outcomes", "outcomes.jsonl");
+                var deadline = DateTime.UtcNow.AddSeconds(25);
+                while (DateTime.UtcNow < deadline && !FileContains(path, "ProbeSelfTest"))
+                    Thread.Sleep(400);
+
+                Assert(File.Exists(path), "The probe must create outcomes.jsonl (looked at " + path + ")");
+                Assert(FileContains(path, "ProbeSelfTest"),
+                    "A completed window must append its record to outcomes.jsonl");
+            }
+            finally
+            {
+                OutcomeProbe.Enabled = prev;
+                OutcomeProbe.Shutdown();
+            }
+        }
+
+        private static bool FileContains(string path, string needle)
+        {
+            try
+            {
+                if (!File.Exists(path)) return false;
+                string all = File.ReadAllText(path);
+                return all.IndexOf(needle, StringComparison.Ordinal) >= 0;
+            }
+            catch { return false; }
+        }
+
+        // --- helpers ------------------------------------------------------
+
+        private static OutcomeProbe.MetricSnapshot Snap(double ramMb, double cpu, double dpc, double isr)
+        {
+            var s = OutcomeProbe.MetricSnapshot.Empty();
+            s.V[OutcomeProbe.M_AVAIL_RAM_MB] = ramMb;
+            s.Has[OutcomeProbe.M_AVAIL_RAM_MB] = true;
+            s.V[OutcomeProbe.M_COMMIT_PCT] = 60.0;
+            s.Has[OutcomeProbe.M_COMMIT_PCT] = true;
+            s.V[OutcomeProbe.M_PAGE_FAULTS] = 100.0;
+            s.Has[OutcomeProbe.M_PAGE_FAULTS] = true;
+            s.V[OutcomeProbe.M_CPU_PCT] = cpu;
+            s.Has[OutcomeProbe.M_CPU_PCT] = true;
+            s.V[OutcomeProbe.M_DPC_PCT] = dpc;
+            s.Has[OutcomeProbe.M_DPC_PCT] = true;
+            s.V[OutcomeProbe.M_ISR_PCT] = isr;
+            s.Has[OutcomeProbe.M_ISR_PCT] = true;
+            return s;
+        }
+
+        private static List<OutcomeProbe.MetricSnapshot> Phase(double ramMb, double cpu, double dpc, double isr)
+        {
+            return PhaseN(ramMb, cpu, dpc, isr, 25);
+        }
+
+        private static List<OutcomeProbe.MetricSnapshot> PhaseN(double ramMb, double cpu, double dpc, double isr, int n)
+        {
+            var list = new List<OutcomeProbe.MetricSnapshot>(n);
+            for (int i = 0; i < n; i++) list.Add(Snap(ramMb, cpu, dpc, isr));
+            return list;
+        }
+
+        private static List<OutcomeProbe.OutcomeRecord> ManyControls(int n, double ramMb, double cpu, double dpc, double isr)
+        {
+            var list = new List<OutcomeProbe.OutcomeRecord>(n);
+            for (int i = 0; i < n; i++)
+                list.Add(OutcomeProbe.BuildRecord("control", "", "",
+                    PhaseN(ramMb, cpu, dpc, isr, 25), PhaseN(ramMb, cpu, dpc, isr, 25), null));
+            return list;
+        }
     }
 
     public sealed class MockAnalyzer : IAnalyzer

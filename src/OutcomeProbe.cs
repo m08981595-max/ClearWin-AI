@@ -1,0 +1,772 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace ClearWin
+{
+    // =====================================================================
+    // OutcomeProbe — measured ground truth for the learning loop.
+    //
+    // WHY THIS EXISTS
+    // The existing outcome path in SmartAgent (PendingOutcomeBatch /
+    // EvaluatePendingBatches) scores an action from a raw before/after
+    // delta on three metrics (temperature, RAM, FPS), credits the result
+    // across a whole batch of actions using hand-written ACTION_MAGNITUDES,
+    // and keeps the reward in in-memory dictionaries only. That is not
+    // usable as training data:
+    //   1. No control window. A RAM drop can be an app closing on its own,
+    //      and nothing in the measurement separates that from the action.
+    //   2. Nothing is persisted, so no offline training can ever read it.
+    //   3. Three metrics is too narrow to describe what the actions do.
+    //   4. Batch-level attribution mixes several actions into one reward.
+    //
+    // This probe records, per action, a real pre window and a real post
+    // window on ten metrics, and separately records CONTROL windows in which
+    // no action is executed. Controls are what turn a delta into evidence:
+    // the reward subtracts the median natural drift observed in recent
+    // controls, so an action that "improved" a metric that was drifting that
+    // way anyway scores zero.
+    //
+    // Everything is written to %LOCALAPPDATA%\ClearWin\outcomes\outcomes.jsonl
+    // (redirected by TestSandbox under test). Nothing here changes what the
+    // agent DOES — it only observes. That is deliberate: the probe must be
+    // safe to enable before any policy changes.
+    //
+    // The math (Median, BuildBaseline, BuildRecord) is pure and static so it
+    // can be unit-tested without waiting on wall-clock windows.
+    // =====================================================================
+    public static class OutcomeProbe
+    {
+        // -----------------------------------------------------------------
+        // Metric layout. One meaning per index; MetricNames is the order the
+        // trainer and the C# engine must agree on.
+        // -----------------------------------------------------------------
+        public const int M_AVAIL_RAM_MB = 0;
+        public const int M_COMMIT_PCT = 1;
+        public const int M_PAGE_FAULTS = 2;
+        public const int M_CPU_PCT = 3;
+        public const int M_DPC_PCT = 4;
+        public const int M_ISR_PCT = 5;
+        public const int M_DISK_QUEUE = 6;
+        public const int M_CTX_SWITCHES = 7;
+        public const int M_FRAME_MS = 8;
+        public const int M_CPU_TEMP_C = 9;
+        public const int METRIC_COUNT = 10;
+
+        public static readonly string[] MetricNames = new string[]
+        {
+            "avail_ram_mb", "commit_pct", "page_faults_per_sec", "cpu_pct",
+            "dpc_pct", "isr_pct", "disk_queue_length", "ctx_switches_per_sec",
+            "frame_time_ms", "cpu_temp_c"
+        };
+
+        // +1 = higher is better, -1 = lower is better.
+        private static readonly int[] MetricDirection = new int[]
+        {
+            +1, // available RAM: more is better
+            -1, // commit charge: less is better
+            -1, // page faults: fewer is better
+            -1, // CPU load: less is better
+            -1, // DPC time: less is better
+            -1, // ISR time: less is better
+            -1, // disk queue: shorter is better
+            -1, // context switches: fewer is better
+            -1, // frame time: lower is better
+            -1  // CPU temperature: lower is better
+        };
+
+        // The delta that counts as a full unit of improvement. Chosen from
+        // the scale of each metric on a real desktop, not tuned to any
+        // particular action.
+        private static readonly double[] MetricScale = new double[]
+        {
+            512.0,  // MB of available RAM
+            5.0,    // percentage points of commit charge
+            500.0,  // page faults / sec
+            10.0,   // percentage points of CPU
+            2.0,    // percentage points of DPC
+            2.0,    // percentage points of ISR
+            2.0,    // queued I/O operations
+            5000.0, // context switches / sec
+            4.0,    // milliseconds of frame time
+            5.0     // degrees Celsius
+        };
+
+        // Weights sum to 1.0 over the metrics that are actually available in
+        // a window; BuildRecord renormalises when a metric is missing.
+        private static readonly double[] MetricWeight = new double[]
+        {
+            0.22, // available RAM
+            0.12, // commit charge
+            0.08, // page faults
+            0.14, // CPU
+            0.10, // DPC
+            0.06, // ISR
+            0.10, // disk queue
+            0.08, // context switches
+            0.06, // frame time
+            0.04  // temperature
+        };
+
+        private const int SAMPLE_INTERVAL_MS = 500;
+        private const int DEFAULT_PRE_MS = 15000;
+        private const int DEFAULT_POST_MS = 30000;
+        private const int AWAIT_ACTION_TIMEOUT_MS = 20000;
+        private const int MAX_ACTIVE_WINDOWS = 8;
+        private const int MAX_SAMPLES_PER_PHASE = 400;
+        private const int BASELINE_CONTROL_COUNT = 15;
+        private const long MAX_FILE_BYTES = 5L * 1024 * 1024;
+
+        // -----------------------------------------------------------------
+        // Snapshot
+        // -----------------------------------------------------------------
+        public struct MetricSnapshot
+        {
+            public double[] V;          // METRIC_COUNT entries
+            public bool[] Has;          // metric available in this sample
+            public DateTime Utc;
+
+            public static MetricSnapshot Empty()
+            {
+                var s = new MetricSnapshot();
+                s.V = new double[METRIC_COUNT];
+                s.Has = new bool[METRIC_COUNT];
+                s.Utc = DateTime.UtcNow;
+                return s;
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Record
+        // -----------------------------------------------------------------
+        public sealed class OutcomeRecord
+        {
+            public string Id;
+            public string Kind;        // "action" | "control"
+            public string Action;
+            public string DecisionId;
+            public DateTime StartUtc;
+            public int PreSamples;
+            public int PostSamples;
+
+            public double[] Pre = new double[METRIC_COUNT];
+            public double[] Post = new double[METRIC_COUNT];
+            public bool[] Has = new bool[METRIC_COUNT];
+
+            /// <summary>Raw good-direction delta per metric, in scale units.</summary>
+            public double[] RawDelta = new double[METRIC_COUNT];
+            /// <summary>Natural drift from recent controls, same units.</summary>
+            public double[] Drift = new double[METRIC_COUNT];
+            /// <summary>RawDelta minus Drift. This is what the action is credited with.</summary>
+            public double[] Adjusted = new double[METRIC_COUNT];
+
+            public double Reward;
+            public double Confidence;
+            public int ControlCount;
+            public string Note;
+
+            public string ToJson()
+            {
+                var sb = new StringBuilder(512);
+                sb.Append("{");
+                sb.Append("\"id\":\"").Append(Esc(Id)).Append("\",");
+                sb.Append("\"kind\":\"").Append(Esc(Kind)).Append("\",");
+                sb.Append("\"action\":\"").Append(Esc(Action)).Append("\",");
+                sb.Append("\"decision_id\":\"").Append(Esc(DecisionId)).Append("\",");
+                sb.Append("\"start_utc\":\"").Append(StartUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)).Append("\",");
+                sb.Append("\"pre_samples\":").Append(PreSamples).Append(",");
+                sb.Append("\"post_samples\":").Append(PostSamples).Append(",");
+                sb.Append("\"control_count\":").Append(ControlCount).Append(",");
+                sb.Append("\"reward\":").Append(Num(Reward)).Append(",");
+                sb.Append("\"confidence\":").Append(Num(Confidence)).Append(",");
+                sb.Append("\"metric_order\":\"").Append(string.Join(",", MetricNames)).Append("\",");
+                sb.Append("\"pre\":").Append(Arr(Pre, Has)).Append(",");
+                sb.Append("\"post\":").Append(Arr(Post, Has)).Append(",");
+                sb.Append("\"raw_delta\":").Append(Arr(RawDelta, Has)).Append(",");
+                sb.Append("\"drift\":").Append(Arr(Drift, Has)).Append(",");
+                sb.Append("\"adjusted\":").Append(Arr(Adjusted, Has)).Append(",");
+                sb.Append("\"note\":\"").Append(Esc(Note)).Append("\"");
+                sb.Append("}");
+                return sb.ToString();
+            }
+
+            private static string Arr(double[] a, bool[] has)
+            {
+                var sb = new StringBuilder(128);
+                sb.Append("[");
+                for (int i = 0; i < a.Length; i++)
+                {
+                    if (i > 0) sb.Append(",");
+                    sb.Append(has != null && has[i] ? Num(a[i]) : "null");
+                }
+                sb.Append("]");
+                return sb.ToString();
+            }
+
+            private static string Num(double d)
+            {
+                if (double.IsNaN(d) || double.IsInfinity(d)) return "0";
+                return d.ToString("F4", CultureInfo.InvariantCulture);
+            }
+
+            private static string Esc(string s)
+            {
+                if (string.IsNullOrEmpty(s)) return "";
+                return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ");
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Drift baseline built from control windows.
+        // -----------------------------------------------------------------
+        public sealed class DriftBaseline
+        {
+            public double[] Drift = new double[METRIC_COUNT];
+            public bool[] Has = new bool[METRIC_COUNT];
+            public int ControlCount;
+        }
+
+        // =================================================================
+        // Pure math — unit-tested without waiting on real windows.
+        // =================================================================
+
+        public static double Median(List<double> values)
+        {
+            if (values == null || values.Count == 0) return 0.0;
+            var copy = new List<double>(values);
+            copy.Sort();
+            int n = copy.Count;
+            if ((n & 1) == 1) return copy[n / 2];
+            return 0.5 * (copy[n / 2 - 1] + copy[n / 2]);
+        }
+
+        /// <summary>
+        /// Collapses a phase's samples into one value per metric using the
+        /// median. The median is used rather than the mean because a single
+        /// scheduler spike or a one-off GC pause would otherwise dominate a
+        /// 15-second window.
+        /// </summary>
+        public static void Collapse(List<MetricSnapshot> samples, double[] into, bool[] has)
+        {
+            if (samples == null || samples.Count == 0) return;
+            var buf = new List<double>(samples.Count);
+            for (int m = 0; m < METRIC_COUNT; m++)
+            {
+                buf.Clear();
+                for (int i = 0; i < samples.Count; i++)
+                {
+                    if (samples[i].Has != null && samples[i].Has[m]) buf.Add(samples[i].V[m]);
+                }
+                if (buf.Count == 0) continue;
+                into[m] = Median(buf);
+                has[m] = true;
+            }
+        }
+
+        /// <summary>
+        /// Natural drift per metric = median over recent CONTROL windows of
+        /// the good-direction delta. Only controls count: an action window
+        /// measures the action plus the drift, and including it here would
+        /// subtract the effect we are trying to measure.
+        /// </summary>
+        public static DriftBaseline BuildBaseline(List<OutcomeRecord> controls)
+        {
+            var b = new DriftBaseline();
+            if (controls == null || controls.Count == 0) return b;
+
+            var buf = new List<double>(controls.Count);
+            for (int m = 0; m < METRIC_COUNT; m++)
+            {
+                buf.Clear();
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    var c = controls[i];
+                    if (c == null || c.Kind != "control" || !c.Has[m]) continue;
+                    buf.Add(c.RawDelta[m]);
+                }
+                if (buf.Count < 3) continue; // too few controls to call it a baseline
+                b.Drift[m] = Median(buf);
+                b.Has[m] = true;
+            }
+            b.ControlCount = controls.Count;
+            return b;
+        }
+
+        /// <summary>
+        /// Builds a record from two sample phases and a drift baseline.
+        /// Reward is the weight-normalised sum of the drift-adjusted deltas,
+        /// clipped to [-1, 1].
+        /// </summary>
+        public static OutcomeRecord BuildRecord(string kind, string action, string decisionId,
+            List<MetricSnapshot> pre, List<MetricSnapshot> post, DriftBaseline baseline)
+        {
+            var r = new OutcomeRecord
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = string.IsNullOrEmpty(kind) ? "action" : kind,
+                Action = action ?? "",
+                DecisionId = decisionId ?? "",
+                StartUtc = pre != null && pre.Count > 0 ? pre[0].Utc : DateTime.UtcNow,
+                PreSamples = pre != null ? pre.Count : 0,
+                PostSamples = post != null ? post.Count : 0,
+                ControlCount = baseline != null ? baseline.ControlCount : 0
+            };
+
+            Collapse(pre, r.Pre, r.Has);
+            Collapse(post, r.Post, r.Has);
+
+            double weightSum = 0.0;
+            double reward = 0.0;
+            int driftMetrics = 0;
+
+            for (int m = 0; m < METRIC_COUNT; m++)
+            {
+                if (!r.Has[m]) continue;
+
+                double raw = MetricDirection[m] * (r.Post[m] - r.Pre[m]) / MetricScale[m];
+                r.RawDelta[m] = raw;
+
+                if (baseline != null && baseline.Has[m])
+                {
+                    r.Drift[m] = baseline.Drift[m];
+                    driftMetrics++;
+                }
+                else
+                {
+                    r.Drift[m] = 0.0;
+                }
+
+                r.Adjusted[m] = raw - r.Drift[m];
+                reward += MetricWeight[m] * r.Adjusted[m];
+                weightSum += MetricWeight[m];
+            }
+
+            if (weightSum > 0) reward /= weightSum;
+            if (reward > 1.0) reward = 1.0;
+            if (reward < -1.0) reward = -1.0;
+            r.Reward = reward;
+
+            // Confidence: how much of this measurement is trustworthy.
+            //  - sampleFactor: both phases need enough samples to be stable
+            //  - controlFactor: a baseline needs several controls to exist
+            //  - driftFactor: how many metrics actually had a baseline
+            int minSamples = Math.Min(r.PreSamples, r.PostSamples);
+            double sampleFactor = Math.Min(1.0, minSamples / 20.0);
+            double controlFactor = Math.Min(1.0, r.ControlCount / 5.0);
+            double driftFactor = weightSum > 0 ? (double)driftMetrics / CountAvailable(r.Has) : 0.0;
+            r.Confidence = 0.4 * sampleFactor + 0.35 * controlFactor + 0.25 * driftFactor;
+            if (r.Confidence < 0) r.Confidence = 0;
+            if (r.Confidence > 1) r.Confidence = 1;
+
+            if (r.Confidence < 0.3)
+                r.Note = "low-confidence: few samples or no control baseline";
+            return r;
+        }
+
+        private static int CountAvailable(bool[] has)
+        {
+            int n = 0;
+            for (int i = 0; i < has.Length; i++) if (has[i]) n++;
+            return n;
+        }
+
+        // =================================================================
+        // Sampling
+        // =================================================================
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MemStatus
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool NativeMemStatus(ref MemStatus lpBuffer);
+
+        private static PerformanceCounter _pcFaults;
+        private static PerformanceCounter _pcCpu;
+        private static PerformanceCounter _pcDpc;
+        private static PerformanceCounter _pcIsr;
+        private static PerformanceCounter _pcDiskQueue;
+        private static PerformanceCounter _pcCtx;
+        private static bool _countersTried;
+        private static readonly object _counterLock = new object();
+
+        // The probe reads frame time and temperature from the agent rather
+        // than measuring them itself: the agent already owns the DXGI frame
+        // tracker and the thermal sensors, and a second reader would fight
+        // it for the same counters.
+        private static Func<SystemState> _stateProvider;
+
+        public static void Attach(Func<SystemState> provider)
+        {
+            _stateProvider = provider;
+        }
+
+        private static void EnsureCounters()
+        {
+            if (_countersTried) return;
+            lock (_counterLock)
+            {
+                if (_countersTried) return;
+                _countersTried = true;
+                try { _pcFaults = new PerformanceCounter("Memory", "Page Faults/sec"); } catch { _pcFaults = null; }
+                try { _pcCpu = new PerformanceCounter("Processor", "% Processor Time", "_Total"); } catch { _pcCpu = null; }
+                try { _pcDpc = new PerformanceCounter("Processor", "% DPC Time", "_Total"); } catch { _pcDpc = null; }
+                try { _pcIsr = new PerformanceCounter("Processor", "% Interrupt Time", "_Total"); } catch { _pcIsr = null; }
+                try { _pcDiskQueue = new PerformanceCounter("PhysicalDisk", "Current Disk Queue Length", "_Total"); } catch { _pcDiskQueue = null; }
+                try { _pcCtx = new PerformanceCounter("System", "Context Switches/sec"); } catch { _pcCtx = null; }
+
+                // Rate counters return 0 on their first call. Prime them so
+                // the first real sample is not a false zero.
+                try { Prime(_pcFaults); } catch { }
+                try { Prime(_pcCpu); } catch { }
+                try { Prime(_pcDpc); } catch { }
+                try { Prime(_pcIsr); } catch { }
+                try { Prime(_pcCtx); } catch { }
+            }
+        }
+
+        private static void Prime(PerformanceCounter pc)
+        {
+            if (pc == null) return;
+            pc.NextValue();
+            Thread.Sleep(60);
+            pc.NextValue();
+        }
+
+        private static double Read(PerformanceCounter pc, bool[] has, int idx)
+        {
+            if (pc == null) return 0.0;
+            try
+            {
+                float v = pc.NextValue();
+                if (float.IsNaN(v) || float.IsInfinity(v)) return 0.0;
+                has[idx] = true;
+                return v;
+            }
+            catch { return 0.0; }
+        }
+
+        /// <summary>
+        /// One real measurement of every metric. Never throws.
+        /// </summary>
+        public static MetricSnapshot Capture()
+        {
+            var s = MetricSnapshot.Empty();
+            try
+            {
+                EnsureCounters();
+
+                MemStatus mem = new MemStatus();
+                mem.dwLength = (uint)Marshal.SizeOf(typeof(MemStatus));
+                if (NativeMemStatus(ref mem))
+                {
+                    s.V[M_AVAIL_RAM_MB] = mem.ullAvailPhys / 1048576.0;
+                    s.Has[M_AVAIL_RAM_MB] = true;
+                    if (mem.ullTotalPageFile > 0)
+                    {
+                        double used = mem.ullTotalPageFile - mem.ullAvailPageFile;
+                        s.V[M_COMMIT_PCT] = 100.0 * used / mem.ullTotalPageFile;
+                        s.Has[M_COMMIT_PCT] = true;
+                    }
+                }
+
+                Read(_pcFaults, s.Has, M_PAGE_FAULTS);
+                Read(_pcCpu, s.Has, M_CPU_PCT);
+                Read(_pcDpc, s.Has, M_DPC_PCT);
+                Read(_pcIsr, s.Has, M_ISR_PCT);
+                Read(_pcDiskQueue, s.Has, M_DISK_QUEUE);
+                Read(_pcCtx, s.Has, M_CTX_SWITCHES);
+
+                var provider = _stateProvider;
+                if (provider != null)
+                {
+                    SystemState st = null;
+                    try { st = provider(); } catch { st = null; }
+                    if (st != null)
+                    {
+                        // Frame telemetry is only meaningful while a real
+                        // render loop is being tracked. The agent reports
+                        // reliability separately; an unreliable value must
+                        // not enter the measurement.
+                        if (st.FrameTimeMs > 0 && st.Fps > 0)
+                        {
+                            s.V[M_FRAME_MS] = st.FrameTimeMs;
+                            s.Has[M_FRAME_MS] = true;
+                        }
+                        if (st.CpuTemp > 0)
+                        {
+                            s.V[M_CPU_TEMP_C] = st.CpuTemp;
+                            s.Has[M_CPU_TEMP_C] = true;
+                        }
+                    }
+                }
+            }
+            catch { /* a probe must never take the agent down */ }
+            return s;
+        }
+
+        // =================================================================
+        // Window machinery
+        // =================================================================
+
+        private enum Phase { Pre, AwaitingAction, Post, Done }
+
+        private sealed class Window
+        {
+            public string Id;
+            public string Kind;
+            public string Action;
+            public string DecisionId;
+            public int PreMs;
+            public int PostMs;
+            public Phase State;
+            public DateTime PhaseStart;
+            public DateTime CreatedUtc;
+            public bool ActionMarked;
+            public List<MetricSnapshot> Pre = new List<MetricSnapshot>();
+            public List<MetricSnapshot> Post = new List<MetricSnapshot>();
+        }
+
+        private static readonly object _lock = new object();
+        private static readonly List<Window> _windows = new List<Window>();
+        private static readonly List<OutcomeRecord> _recentControls = new List<OutcomeRecord>();
+        private static Thread _sampler;
+        private static volatile bool _stop;
+        private static volatile bool _enabled = true;
+
+        /// <summary>
+        /// Turn the probe off entirely. The test runner sets this so the suite
+        /// does not spawn perf counters or sampler threads.
+        /// </summary>
+        public static bool Enabled
+        {
+            get { return _enabled; }
+            set { _enabled = value; }
+        }
+
+        private static string FilePath()
+        {
+            string dir = TestSandbox.DataRoot("outcomes",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClearWin", "outcomes"));
+            try { if (!Directory.Exists(dir)) Directory.CreateDirectory(dir); } catch { }
+            return Path.Combine(dir, "outcomes.jsonl");
+        }
+
+        private static void EnsureSampler()
+        {
+            if (_sampler != null) return;
+            _stop = false;
+            _sampler = new Thread(SamplerLoop);
+            _sampler.IsBackground = true;
+            _sampler.Name = "ClearWin.OutcomeProbe";
+            _sampler.Start();
+        }
+
+        /// <summary>
+        /// Starts a measurement window for an action that is about to run.
+        /// Call MarkActionApplied(id) once the action has executed; the probe
+        /// then measures the post window. Returns the window id, or null when
+        /// the probe is disabled or the window table is full.
+        /// </summary>
+        public static string BeginAction(string decisionId, string action, int preMs = DEFAULT_PRE_MS, int postMs = DEFAULT_POST_MS)
+        {
+            return Begin("action", decisionId, action, preMs, postMs);
+        }
+
+        /// <summary>
+        /// Starts a CONTROL window: identical timing to an action window, but
+        /// nothing is executed. This is what makes a delta interpretable.
+        /// </summary>
+        public static string BeginControl(int preMs = DEFAULT_PRE_MS, int postMs = DEFAULT_POST_MS)
+        {
+            return Begin("control", "", "", preMs, postMs);
+        }
+
+        private static string Begin(string kind, string decisionId, string action, int preMs, int postMs)
+        {
+            if (!_enabled) return null;
+            try
+            {
+                EnsureSampler();
+                lock (_lock)
+                {
+                    if (_windows.Count >= MAX_ACTIVE_WINDOWS) return null;
+                    var w = new Window
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        Kind = kind,
+                        Action = action ?? "",
+                        DecisionId = decisionId ?? "",
+                        PreMs = preMs > 0 ? preMs : DEFAULT_PRE_MS,
+                        PostMs = postMs > 0 ? postMs : DEFAULT_POST_MS,
+                        State = Phase.Pre,
+                        PhaseStart = DateTime.UtcNow,
+                        CreatedUtc = DateTime.UtcNow
+                    };
+                    _windows.Add(w);
+                    return w.Id;
+                }
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Signals that the action under measurement has executed.</summary>
+        public static void MarkActionApplied(string windowId)
+        {
+            if (string.IsNullOrEmpty(windowId)) return;
+            lock (_lock)
+            {
+                for (int i = 0; i < _windows.Count; i++)
+                    if (_windows[i].Id == windowId) { _windows[i].ActionMarked = true; return; }
+            }
+        }
+
+        private static void SamplerLoop()
+        {
+            while (!_stop)
+            {
+                try
+                {
+                    Thread.Sleep(SAMPLE_INTERVAL_MS);
+                    if (!_enabled) continue;
+
+                    var snap = Capture();
+                    var finished = new List<Window>();
+
+                    lock (_lock)
+                    {
+                        for (int i = _windows.Count - 1; i >= 0; i--)
+                        {
+                            var w = _windows[i];
+                            double elapsed = (DateTime.UtcNow - w.PhaseStart).TotalMilliseconds;
+
+                            if (w.State == Phase.Pre)
+                            {
+                                if (w.Pre.Count < MAX_SAMPLES_PER_PHASE) w.Pre.Add(snap);
+                                if (elapsed >= w.PreMs)
+                                {
+                                    if (w.Kind == "control") { w.State = Phase.Post; w.PhaseStart = DateTime.UtcNow; }
+                                    else { w.State = Phase.AwaitingAction; w.PhaseStart = DateTime.UtcNow; }
+                                }
+                            }
+                            else if (w.State == Phase.AwaitingAction)
+                            {
+                                if (w.ActionMarked) { w.State = Phase.Post; w.PhaseStart = DateTime.UtcNow; }
+                                else if (elapsed >= AWAIT_ACTION_TIMEOUT_MS)
+                                {
+                                    // The action never reported back. Drop the
+                                    // window rather than attribute an unrelated
+                                    // change to it.
+                                    _windows.RemoveAt(i);
+                                    CWLog.Warn("OutcomeProbe", "Dropped window for '" + w.Action + "': action never marked applied.");
+                                }
+                            }
+                            else if (w.State == Phase.Post)
+                            {
+                                if (w.Post.Count < MAX_SAMPLES_PER_PHASE) w.Post.Add(snap);
+                                if (elapsed >= w.PostMs)
+                                {
+                                    w.State = Phase.Done;
+                                    _windows.RemoveAt(i);
+                                    finished.Add(w);
+                                }
+                            }
+                        }
+                    }
+
+                    for (int i = 0; i < finished.Count; i++) Finalize(finished[i]);
+                }
+                catch { /* keep the sampler alive */ }
+            }
+        }
+
+        private static void Finalize(Window w)
+        {
+            try
+            {
+                DriftBaseline baseline;
+                lock (_lock)
+                {
+                    baseline = BuildBaseline(_recentControls);
+                }
+
+                var rec = BuildRecord(w.Kind, w.Action, w.DecisionId, w.Pre, w.Post, baseline);
+
+                lock (_lock)
+                {
+                    if (rec.Kind == "control")
+                    {
+                        _recentControls.Add(rec);
+                        while (_recentControls.Count > BASELINE_CONTROL_COUNT)
+                            _recentControls.RemoveAt(0);
+                    }
+                }
+
+                Append(rec);
+            }
+            catch (Exception ex)
+            {
+                CWLog.Error("OutcomeProbe.Finalize", ex);
+            }
+        }
+
+        private static void Append(OutcomeRecord rec)
+        {
+            try
+            {
+                string path = FilePath();
+                lock (_lock)
+                {
+                    try
+                    {
+                        var fi = new FileInfo(path);
+                        if (fi.Exists && fi.Length > MAX_FILE_BYTES)
+                        {
+                            string bak = path + ".bak";
+                            if (File.Exists(bak)) File.Delete(bak);
+                            File.Move(path, bak);
+                        }
+                    }
+                    catch { /* rotation is best-effort */ }
+
+                    File.AppendAllText(path, rec.ToJson() + Environment.NewLine, Encoding.UTF8);
+                }
+            }
+            catch (Exception ex)
+            {
+                CWLog.Error("OutcomeProbe.Append", ex);
+            }
+        }
+
+        /// <summary>
+        /// Stops the sampler and clears state. Used by tests and on shutdown.
+        /// </summary>
+        public static void Shutdown()
+        {
+            _stop = true;
+            lock (_lock) { _windows.Clear(); }
+            var t = _sampler;
+            _sampler = null;
+            if (t != null && t.IsAlive)
+            {
+                try { t.Join(1500); } catch { }
+            }
+        }
+    }
+}

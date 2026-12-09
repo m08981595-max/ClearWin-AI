@@ -205,6 +205,13 @@ namespace ClearWin
             Run("v2.7.7 Phase 1: Privileges, Restore/DNS & Depth JSON Parser", UnitTests.TestV277Phase1PrivilegesAndJsonParserPublic);
             Run("v2.7.7 Phase 2: Registry Journal & Power Plan State Machine", UnitTests.TestV277Phase2RegistryAndPowerStatePublic);
             Run("v2.7.7 Phase 3 & 5: ML Leakage/Normalizer/V4 & RL2 Double-Q", UnitTests.TestV277Phase3And5MLAndRL2FixesPublic);
+            Run("Outcome: Probe Median Is Outlier-Resistant", UnitTests.TestOutcomeProbeMedianPublic);
+            Run("Outcome: Drift Cancels Fake Improvement", UnitTests.TestOutcomeProbeDriftCancelsFakeImprovementPublic);
+            Run("Outcome: Real Improvement Survives Drift", UnitTests.TestOutcomeProbeRealImprovementSurvivesDriftPublic);
+            Run("Outcome: Regression Is Penalised", UnitTests.TestOutcomeProbePenalisesRegressionPublic);
+            Run("Outcome: Reward Bounds & Confidence", UnitTests.TestOutcomeProbeRewardBoundsAndConfidencePublic);
+            Run("Outcome: Record Serialisation", UnitTests.TestOutcomeProbeSerialisationPublic);
+            Run("Outcome: End-to-End Writes Record", UnitTests.TestOutcomeProbeEndToEndWritesRecordPublic);
 
             _sw.Stop();
             Console.WriteLine();
