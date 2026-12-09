@@ -34,20 +34,23 @@ The Hybrid SmartAgent architecture is present in source and committed at `ecfef0
 
 ---
 
-## 3. Security — MAIN BINARIES AND SETUP SIGNED (`MEASURED`)
+## 3. Security — SIGNATURES PRESENT BUT NOT TRUSTED (`MEASURED`, 2026-12-09)
 
-The self-signed certificate `CN=ClearWin Technologies` (thumbprint `DF4A1FD31F8ECC91E237492EBBBF45DAC675DAA6`, valid to 2027-11-25) was added to **CurrentUser\Root** on this machine. `Get-AuthenticodeSignature` then returned:
+**The earlier "MAIN BINARIES AND SETUP SIGNED / Valid" claim in this section no longer holds and has been removed.** Re-measured on 2026-12-09:
 
-| File | Status |
+| File | Authenticode status |
 |---|---|
-| `_ClearWin_Engine/bin/Release/net472/ClearWin.exe` | **Valid** — `Signature verified.` Signer `CN=ClearWin Technologies`, DigiCert timestamp |
-| `_ClearWin_Engine/bin/Release/net472/ClearWin.AdminHelper.exe` | **Valid** — `Signature verified.` Same signer and timestamp |
-| `_ClearWin_Engine/release/v2.7.7/ClearWin-Setup-2.7.7.exe` | **Valid** — `Signature verified.` Same signer and DigiCert timestamp; rebuilt from the SDK Release output |
-| `_ClearWin_Engine/ClearWin-Setup.exe` (web bootstrapper) | **NotSigned** |
+| `_ClearWin_Engine/release/v2.7.7/ClearWin-Setup-2.7.7.exe` | **`UnknownError`** — signed by `CN=ClearWin Technologies` with a DigiCert timestamp, but "A certificate chain processed, but terminated in a root certificate which is not trusted by the trust provider" |
+| `_ClearWin_Engine/release/v2.7.7/ClearWin-WebInstaller.exe` | **`NotSigned`** |
+| `bin/Release/net472/ClearWin.exe`, `ClearWin.AdminHelper.exe` | not re-checked in this pass |
 
-**Impact and limits:** local SmartScreen/UAC trust warnings are bypassed **on this machine only**, because the self-signed root is in the current user's Trusted Root store. This does **not** transfer to other machines: a CA-issued certificate is still required for distribution. `installer.iss` now packages `Wpf.Ui.dll` / `Wpf.Ui.Abstractions.dll` (fixing the 20:48 Mica startup regression), `AgentHost.exe`, `ClearWin.Background.dll` and `register-helper-task.ps1`. The installer registers a `ClearWin AdminHelper` scheduled task with `RunLevel=Highest` and writes a per-install token; the web bootstrapper remains unsigned. `SHA256SUMS.txt` was refreshed after the rebuild.
+The signing certificate (`DF4A1FD31F8ECC91E237492EBBBF45DAC675DAA6`, valid 2026-11-25 → 2027-11-25) is **not present in any trust store on this machine**: not `CurrentUser\Root`, not `CurrentUser\My`, not `LocalMachine\Root`. The 2026-11-25 measurement recorded it as added to `CurrentUser\Root`; that entry is gone.
 
-Positive controls that **do** exist in code (`SOURCE-CONFIRMED`, not a substitute for signing): ephemeral 32-byte bridge token with Origin/Referer checks in `LocalWebBridge.cs`, web-action allowlist in `WebUiHost.cs`, and AdminHelper named-pipe parent-PID authentication in `AdminHelperProgram.cs`.
+**Impact:** on a clean machine the binaries are untrusted and SmartScreen/Defender will warn. This is not a regression in the signing — a self-signed root never transferred trust to another machine in the first place. **Distribution requires a CA-issued code-signing certificate.** Full detail and the threat model are in `SECURITY.md`; artifact hashes are in `release/SHA256SUMS.txt`.
+
+Positive controls that **do** exist in code (`SOURCE-CONFIRMED`, not a substitute for signing): ephemeral 32-byte bridge token with Origin/Referer checks in `LocalWebBridge.cs`, web-action allowlist in `WebUiHost.cs`, and AdminHelper named-pipe parent-PID authentication in `AdminHelperProgram.cs`. Known gaps: the token is injected into the served HTML, its comparison is not constant-time, and `/api/metrics` is served without a token.
+
+**Locked tweaks (`MEASURED`, 2026-12-09):** all four still exit 3 with `BLOCKED (NOT TESTED)` when `CLEARWIN_ALLOW_DEFERRED_VM_TWEAKS` is unset. They were hardened in this pass to refuse to apply when `TweakBackupEngine.ps1` is missing, and their `undo.ps1` fallbacks — which previously re-ran the apply command, set a different BCD value than the original, or ran a destructive `netsh int tcp reset` — now refuse instead.
 
 **Developer Whitelist (`MEASURED`, 2026-11-25):** `src/DevWhitelist.cs` is compiled into both `ClearWin.exe` and `ClearWin.Background.dll`. `ProcessWhitelist.json` is created once (writable app folder, otherwise `%LOCALAPPDATA%\ClearWin`) with 6 default names: `WorkBuddyAI`, `opencode-cli`, `Code`, `devenv`, `AgentHost`, `ClearWin`. `TryKill()` in `SmartAgent.HybridAI.cs` now bypasses any whitelisted process and writes `Bypassed [Name] - Whitelisted` to `agenthost.log`; verified by probe (`WorkBuddyAI=True`, `opencode-cli=True`, `notepad=False`, bypass line present). The TrayHost "Developer Whitelist" toggle now calls `DevWhitelist.SetEnabled()` and persists to the JSON file; the file is not re-read on every tick.
 
