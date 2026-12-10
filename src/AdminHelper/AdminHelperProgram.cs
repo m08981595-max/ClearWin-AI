@@ -21,6 +21,22 @@ namespace ClearWin.AdminHelper
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle Pipe, out uint ClientProcessId);
 
+        // SECURITY-FIX2 N-02: resolve the connecting client's FULL image path (never trust a
+        // client-supplied path, and never rely on Process.MainModule which can throw for
+        // protected/elevated targets). OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION is
+        // sufficient for QueryFullProcessImageName and works cross-integrity for same-user
+        // processes when the caller is elevated (the helper runs as Highest).
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, EntryPoint = "QueryFullProcessImageNameW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
         private const int SystemMemoryListInformation = 80;
 
         private static volatile bool _running = true;
@@ -308,6 +324,9 @@ namespace ClearWin.AdminHelper
 
         // SECURITY-FIX F-01/F-10: image-name allowlist of legitimate AdminHelper clients.
         // HelperIpc.cs is compiled into ClearWin.exe; the background agent runs as AgentHost.exe.
+        // SECURITY-FIX2 N-02: the NAME alone is spoofable (any binary renamed to agenthost.exe
+        // from %TEMP%/Downloads passes). It is now only the first gate; the connecting process's
+        // full image path must ALSO reside under a trusted install root (see IsAuthorizedClient).
         private static readonly System.Collections.Generic.HashSet<string> AllowedClientImages =
             new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -327,6 +346,8 @@ namespace ClearWin.AdminHelper
 
             if (expectedParentPid > 0)
             {
+                // Exact parent-PID match (UAC-session helper launched by AdminSessionManager with
+                // --parent): the launcher itself is the trusted identity here; unchanged by N-02.
                 if (clientPid != (uint)expectedParentPid)
                 {
                     detail = "CLIENT_PID_MISMATCH";
@@ -341,13 +362,36 @@ namespace ClearWin.AdminHelper
                 using (Process p = Process.GetProcessById((int)clientPid))
                 {
                     string imageName = p.ProcessName ?? string.Empty;
-                    if (AllowedClientImages.Contains(imageName))
+                    if (!AllowedClientImages.Contains(imageName))
                     {
-                        detail = "IMAGE_ALLOWLIST_OK";
-                        return true;
+                        // SECURITY-FIX2 N-02: log the rejection (Console.Error is written by the
+                        // caller in RunIpcServer; this appends the dedicated rejection audit line).
+                        detail = "CLIENT_IMAGE_NOT_ALLOWED:" + imageName;
+                        LogClientRejection(clientPid, imageName, null, detail);
+                        return false;
                     }
-                    detail = "CLIENT_IMAGE_NOT_ALLOWED:" + imageName;
-                    return false;
+
+                    // SECURITY-FIX2 N-02: name allowlist passed — now enforce that the connecting
+                    // process image path lies under a trusted install root. Path is resolved
+                    // server-side via OpenProcess + QueryFullProcessImageNameW; anything outside
+                    // the trusted root (or unresolvable) is rejected fail-closed.
+                    string imagePath;
+                    if (!TryGetProcessImagePath(clientPid, out imagePath))
+                    {
+                        detail = "CLIENT_IMAGE_PATH_UNRESOLVABLE:" + imageName;
+                        LogClientRejection(clientPid, imageName, null, detail);
+                        return false;
+                    }
+
+                    if (!IsUnderTrustedRoot(imagePath))
+                    {
+                        detail = "CLIENT_IMAGE_OUTSIDE_TRUSTED_ROOT:" + imageName + " @" + imagePath;
+                        LogClientRejection(clientPid, imageName, imagePath, detail);
+                        return false;
+                    }
+
+                    detail = "IMAGE_ALLOWLIST_OK:" + imageName + " @" + imagePath;
+                    return true;
                 }
             }
             catch
@@ -355,6 +399,94 @@ namespace ClearWin.AdminHelper
                 // Process already exited or identity not retrievable: fail closed.
                 detail = "CLIENT_IDENTITY_UNVERIFIABLE";
                 return false;
+            }
+        }
+
+        // SECURITY-FIX2 N-02: trusted roots derived from the helper's OWN location:
+        //   1. the directory containing ClearWin.AdminHelper.exe (e.g. %LOCALAPPDATA%\ClearWin
+        //      for per-user installs, or the install root for machine-wide installs);
+        //   2. its parent directory (install root, e.g. {app} when the helper sits in {app}\bin
+        //      or the AgentHost folder layout places it one level below the app root).
+        // Deliberately NOT broadened to %LOCALAPPDATA%\ClearWin unconditionally: in machine-wide
+        // installs (helper under Program Files) that would re-open a rename-bypass hole for
+        // same-user malware dropping a fake agenthost.exe into the user profile.
+        private static bool IsUnderTrustedRoot(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath)) return false;
+            try
+            {
+                string helperLocation = System.Reflection.Assembly.GetExecutingAssembly().Location ?? string.Empty;
+                string helperDir = Path.GetDirectoryName(helperLocation);
+                if (string.IsNullOrEmpty(helperDir)) return false;
+                helperDir = Path.GetFullPath(helperDir)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+                string candidate = Path.GetFullPath(fullPath);
+                if (candidate.StartsWith(helperDir, StringComparison.OrdinalIgnoreCase)) return true;
+
+                string parentDir = Path.GetDirectoryName(helperDir.TrimEnd(Path.DirectorySeparatorChar));
+                if (!string.IsNullOrEmpty(parentDir))
+                {
+                    parentDir = Path.GetFullPath(parentDir)
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    if (candidate.StartsWith(parentDir, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return false; // Fail closed on any resolution error.
+            }
+        }
+
+        private static bool TryGetProcessImagePath(uint pid, out string imagePath)
+        {
+            imagePath = null;
+            IntPtr handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (handle == IntPtr.Zero) return false;
+            try
+            {
+                var sb = new StringBuilder(1024);
+                uint size = (uint)sb.Capacity;
+                if (!QueryFullProcessImageName(handle, 0, sb, ref size)) return false;
+                string path = sb.ToString();
+                if (string.IsNullOrEmpty(path)) return false;
+                imagePath = Path.GetFullPath(path);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                try { CloseHandle(handle); } catch { }
+            }
+        }
+
+        // SECURITY-FIX2 N-02: dedicated rejection audit log next to the helper executable.
+        // ClearWinAuditLogger is NOT compiled into ClearWin.AdminHelper.exe (the helper csproj
+        // includes only AdminHelperProgram.cs), so it is not cheaply reachable here; this
+        // helper_rejections.log (timestamp + pid + image + path + reason) is the audit trail.
+        // The caller in RunIpcServer also writes the rejection to Console.Error.
+        private static void LogClientRejection(uint clientPid, string imageName, string imagePath, string reason)
+        {
+            try
+            {
+                string helperDir = Path.GetDirectoryName(
+                    System.Reflection.Assembly.GetExecutingAssembly().Location ?? string.Empty);
+                if (string.IsNullOrEmpty(helperDir)) return;
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") +
+                    " [REJECT] pid=" + clientPid.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                    " image=" + (imageName ?? string.Empty) +
+                    " path=" + (imagePath ?? string.Empty) +
+                    " reason=" + (reason ?? string.Empty) +
+                    Environment.NewLine;
+                File.AppendAllText(Path.Combine(helperDir, "helper_rejections.log"), line);
+            }
+            catch
+            {
+                // Logging must never turn a rejection into a crash.
             }
         }
 
@@ -837,7 +969,18 @@ namespace ClearWin.AdminHelper
                 DirectoryInfo parent = Directory.GetParent(targetDir ?? string.Empty);
                 if (parent == null) return true;
                 string manifestPath = Path.Combine(parent.FullName, "tweak_manifest.sha256");
-                if (!File.Exists(manifestPath)) return true;
+                if (!File.Exists(manifestPath))
+                {
+                    // SECURITY-FIX2 N-04 (visibility only): without a manifest the integrity gate
+                    // is INERT. Behavior is deliberately kept backward-compatible (no fail-closed
+                    // here — existing installs ship no manifest yet and would break until the
+                    // manifest-generation tooling lands), BUT an explicit one-time warning is
+                    // written to Console.Error and the helper log so the inert gate is visible
+                    // in diagnostics. Manifest FORMAT parsing below is unchanged (byte-compatible
+                    // with the generator: "<SHA256-HEX> <target>\<scriptName>", '#' comments).
+                    WarnManifestMissingOnce(manifestPath);
+                    return true;
+                }
 
                 string scriptPath = Path.Combine(targetDir, scriptName);
                 string actualHash;
@@ -868,6 +1011,36 @@ namespace ClearWin.AdminHelper
             catch
             {
                 return false; // Fail closed on any integrity-check error.
+            }
+        }
+
+        // SECURITY-FIX2 N-04: one-time warning that the tweak integrity manifest is absent, so
+        // the (currently inert) integrity gate is visible in diagnostics. Logged to Console.Error
+        // and appended to the shared helper log (%LOCALAPPDATA%\ClearWin\logs\agenthost.log),
+        // which is where AdminHelperClient/TrayHost diagnostics already accumulate.
+        private static bool _manifestAbsentWarned;
+
+        private static void WarnManifestMissingOnce(string manifestPath)
+        {
+            if (_manifestAbsentWarned) return;
+            _manifestAbsentWarned = true;
+            string msg = "SECURITY WARNING (N-04): tweak integrity manifest not found at '" +
+                (manifestPath ?? string.Empty) +
+                "'; SHA-256 verification of tweak scripts is INERT for this install until a manifest is generated.";
+            try { Console.Error.WriteLine("[WARN] " + msg); } catch { }
+            try
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ClearWin", "logs");
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.AppendAllText(Path.Combine(dir, "agenthost.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") +
+                    " [WARN] AdminHelper: " + msg + Environment.NewLine);
+            }
+            catch
+            {
+                // Logging must never affect the tweak execution path.
             }
         }
 

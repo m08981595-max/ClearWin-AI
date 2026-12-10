@@ -1200,6 +1200,13 @@ namespace ClearWin
             }
             else
             {
+                // STABILITY-FIX2 sticky-timer: agent turned Off — release every
+                // transient agent-owned timer-resolution token (gaming + desktop)
+                // so the optimization state truly reverts instead of holding
+                // 0.5ms/1ms until process exit. Idempotent per owner; overlaps
+                // safely with ReleaseAll on shutdown paths.
+                ReleaseGameTimerOwners();
+                ReleaseDesktopTimerOwner();
                 if (_woa != null && _woa.IsRunning)
                 {
                     StopWindowsOptimizationAI();
@@ -4540,6 +4547,11 @@ namespace ClearWin
                 {
                     _safeMode = true;
                     _mode = AgentMode.Off;
+                    // STABILITY-FIX2 sticky-timer: safe mode halts the agent (mode ->
+                    // Off without SetMode) — revert transient timer-resolution
+                    // ownership exactly like SetMode(AgentMode.Off) does.
+                    ReleaseGameTimerOwners();
+                    ReleaseDesktopTimerOwner();
                     AddLog("FAIL", "SafeMode", "Entered SAFE MODE - " + _safeModeFailureCount + " failures in " + SAFE_MODE_WINDOW_SECONDS + "s");
                 }
                 LogDecisionResult(d, false);
@@ -6698,6 +6710,12 @@ namespace ClearWin
 
                 if (oldMode == AppMode.Gaming && desired != AppMode.Gaming)
                 {
+                    // STABILITY-FIX2 sticky-timer: the game exited / mode reverted —
+                    // release the transient gaming timer-resolution owners so 0.5ms
+                    // is not pinned for the rest of a days-long session. While a game
+                    // IS active these tokens are re-acquired by the next decision, so
+                    // the gaming path keeps its resolution during gameplay.
+                    ReleaseGameTimerOwners();
                     try
                     {
                         RestoreBalancedOrPreviousPowerPlan(_originalPowerPlan, fromGameExit: true);
@@ -6706,6 +6724,13 @@ namespace ClearWin
                     {
                         LogError("UpdateAppMode.PowerRestore", exPowerRestore);
                     }
+                }
+                // STABILITY-FIX2 sticky-timer: leaving Desktop mode (game start, idle
+                // or battery revert) — release the desktop-smoothness owner so its
+                // 1ms request reverts with the desktop optimization state.
+                if (oldMode == AppMode.Desktop && desired != AppMode.Desktop)
+                {
+                    ReleaseDesktopTimerOwner();
                 }
             }
         }
@@ -6747,6 +6772,36 @@ namespace ClearWin
                 TimerResolutionManager.ReleaseAll();
             }
             catch (Exception ex) { LogError("ResetTimerResolution", ex); }
+        }
+
+        // STABILITY-FIX2 sticky-timer: transient owner tokens acquired by agent
+        // decisions. BoostGamePriority/BalanceGameLoad/FpsLock are held only while
+        // a game is active, and MicroOpt's TimerResolution micro-opt is only
+        // created while IsGame; DesktopSmoothness only while Desktop mode is
+        // active. Previously none of them were ever Released at runtime, so the
+        // manager kept the 0.5ms/1ms request pinned until ReleaseAll at
+        // shutdown/emergency (REVIEW_V2_STABILITY.md risk #2). Release is
+        // idempotent per owner (TimerResolutionManager.Release), so these calls
+        // are safe even when they overlap with ReleaseAll paths. Owners NOT
+        // released here: SmartAgent.Adaptive (paired in
+        // ApplyAdaptiveTimerResolution), MainWindow.* (different owner scope),
+        // and SmartAgent.ToolTraining legacy direct calls (deferred separately).
+        private void ReleaseGameTimerOwners()
+        {
+            try { TimerResolutionManager.Release("SmartAgent.BoostGamePriority"); }
+            catch (Exception ex) { LogError("ReleaseGameTimerOwners.BoostGamePriority", ex); }
+            try { TimerResolutionManager.Release("SmartAgent.BalanceGameLoad"); }
+            catch (Exception ex) { LogError("ReleaseGameTimerOwners.BalanceGameLoad", ex); }
+            try { TimerResolutionManager.Release("SmartAgent.FpsLock"); }
+            catch (Exception ex) { LogError("ReleaseGameTimerOwners.FpsLock", ex); }
+            try { TimerResolutionManager.Release("SmartAgent.MicroOpt"); }
+            catch (Exception ex) { LogError("ReleaseGameTimerOwners.MicroOpt", ex); }
+        }
+
+        private void ReleaseDesktopTimerOwner()
+        {
+            try { TimerResolutionManager.Release("SmartAgent.DesktopSmoothness"); }
+            catch (Exception ex) { LogError("ReleaseDesktopTimerOwner", ex); }
         }
 
         private void SelfHealthCheck()

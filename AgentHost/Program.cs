@@ -33,7 +33,43 @@ namespace ClearWin.Tray
         private static bool _adminConnected;
         private static bool _adminRevertRequested;
         private static string _adminStatusMessage;
-        private const string HelperPipeName = "ClearWinAgentHost";
+        // SECURITY-FIX2 N-01: the legacy fixed pipe name is retained ONLY as a documented
+        // API-compat reference constant (historical value used by pre-F-10 installs/tooling).
+        // It must NEVER be used to connect or to send the admin token: register-helper-task.ps1
+        // now publishes a per-install RANDOM name (ClearWinAgentHost_<20hex>) to
+        // %LOCALAPPDATA%\ClearWin\agenthost_helper.pipe, and any same-user process can squat
+        // the fixed name and harvest the token automatically at every logon (Run key).
+        private const string LegacyHelperPipeName = "ClearWinAgentHost"; // API compat reference only — do NOT connect to this
+        private static bool _helperPipeMissingLogged;
+
+        // SECURITY-FIX2 N-01: resolve the helper pipe name the SAME way the app does — read the
+        // trusted published registration file (same source of truth as AdminHelperClient in
+        // src/HelperIpc.cs and register-helper-task.ps1). Returns null when the file is
+        // missing/unreadable/malformed; callers must then skip admin-via-helper entirely
+        // (fail-closed) and NEVER fall back to the legacy constant for connect + token send.
+        private static string ResolvePublishedHelperPipeName()
+        {
+            try
+            {
+                string pipePath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ClearWin", "agenthost_helper.pipe");
+                if (!File.Exists(pipePath)) return null;
+                string name = File.ReadAllText(pipePath).Trim();
+                if (string.IsNullOrEmpty(name) || name.Length > 64) return null;
+                // Sanity: only pipe-name-safe characters, and never the squat-prone legacy value.
+                foreach (char c in name)
+                {
+                    if (!char.IsLetterOrDigit(c) && c != '_') return null;
+                }
+                if (string.Equals(name, LegacyHelperPipeName, StringComparison.OrdinalIgnoreCase)) return null;
+                return name;
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
         [STAThread]
         private static void Main()
@@ -238,37 +274,54 @@ namespace ClearWin.Tray
                 string message = "Helper unavailable";
                 try
                 {
-                    string tokenPath = Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "ClearWin", "agenthost_helper.token");
-                    if (!File.Exists(tokenPath))
+                    // SECURITY-FIX2 N-01: the pipe name MUST come from the trusted published
+                    // registration file. If it is missing/unreadable, skip admin-via-helper
+                    // entirely (fail-closed, logged once) — never connect to the legacy fixed
+                    // name and never send the token to a pipe whose identity is unverified.
+                    string pipeName = ResolvePublishedHelperPipeName();
+                    if (pipeName == null)
                     {
-                        message = "Helper token missing";
+                        message = "Helper pipe registration missing (agenthost_helper.pipe); admin-via-helper disabled fail-closed (no legacy fallback).";
+                        if (!_helperPipeMissingLogged)
+                        {
+                            _helperPipeMissingLogged = true;
+                            WriteHostLog("SECURITY-FIX2 N-01: " + message);
+                        }
                     }
                     else
                     {
-                        string token = File.ReadAllText(tokenPath).Trim();
-                        using (var client = new NamedPipeClientStream(
-                            ".", HelperPipeName, PipeDirection.InOut, PipeOptions.None))
+                        string tokenPath = Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            "ClearWin", "agenthost_helper.token");
+                        if (!File.Exists(tokenPath))
                         {
-                            client.Connect(3000);
-                            using (var writer = new StreamWriter(client, new UTF8Encoding(false), 1024, true) { AutoFlush = true })
-                            using (var reader = new StreamReader(client, new UTF8Encoding(false), true, 1024, true))
+                            message = "Helper token missing";
+                        }
+                        else
+                        {
+                            string token = File.ReadAllText(tokenPath).Trim();
+                            using (var client = new NamedPipeClientStream(
+                                ".", pipeName, PipeDirection.InOut, PipeOptions.None))
                             {
-                                writer.WriteLine("{\"type\":\"handshake\",\"token\":\"" + token + "\"}");
-                                string auth = reader.ReadLine();
-                                if (auth != null && auth.IndexOf("\"success\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+                                client.Connect(3000);
+                                using (var writer = new StreamWriter(client, new UTF8Encoding(false), 1024, true) { AutoFlush = true })
+                                using (var reader = new StreamReader(client, new UTF8Encoding(false), true, 1024, true))
                                 {
-                                    string requestId = Guid.NewGuid().ToString("N");
-                                    writer.WriteLine("{\"requestId\":\"" + requestId + "\",\"actionId\":\"ping\"}");
-                                    string ping = reader.ReadLine();
-                                    ok = ping != null &&
-                                         ping.IndexOf("\"success\":true", StringComparison.OrdinalIgnoreCase) >= 0;
-                                    message = ok ? "Connected" : "Helper rejected ping";
-                                }
-                                else
-                                {
-                                    message = "Helper authentication failed";
+                                    writer.WriteLine("{\"type\":\"handshake\",\"token\":\"" + token + "\"}");
+                                    string auth = reader.ReadLine();
+                                    if (auth != null && auth.IndexOf("\"success\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        string requestId = Guid.NewGuid().ToString("N");
+                                        writer.WriteLine("{\"requestId\":\"" + requestId + "\",\"actionId\":\"ping\"}");
+                                        string ping = reader.ReadLine();
+                                        ok = ping != null &&
+                                             ping.IndexOf("\"success\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                                        message = ok ? "Connected" : "Helper rejected ping";
+                                    }
+                                    else
+                                    {
+                                        message = "Helper authentication failed";
+                                    }
                                 }
                             }
                         }
