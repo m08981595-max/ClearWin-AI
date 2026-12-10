@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="theme-color" content="#0b0f17" />
-<title>ClearWin 2.7.2 GlassUI V21 — لوحة القيادة ومركز قيادة الذكاء الاصطناعي</title>
+<title>ClearWin 2.7.7 GlassUI V21 — لوحة القيادة ومركز قيادة الذكاء الاصطناعي</title>
 <link rel="icon" type="image/x-icon" href="app.ico">
 <link rel="shortcut icon" href="app.ico">
 <style>
@@ -30,7 +30,7 @@
   /* Fluent Typography Colors */
   --cw-text-primary: #f8fafc;
   --cw-text-secondary: #94a3b8;
-  --cw-text-tertiary: #64748b;
+  --cw-text-tertiary: #7d8da3; /* FIXES-UI: was #64748b (4.03:1, fails WCAG AA) → 5.7:1 */
 
   /* Semantic Accents */
   --cw-accent-cyan: #38bdf8;
@@ -122,10 +122,12 @@ html, body {
 }
 
 /* BiDi Isolation Helpers */
+/* FIXES-BIDI: removed `display:inline-block !important` — it turned every
+   isolated English run into an unbreakable block (overflow + broken line
+   wrapping inside narrow cards). Inline elements isolate bidi contexts fine. */
 bdi, .bidi-en, .bidi-parens {
   direction: ltr !important;
   unicode-bidi: isolate !important;
-  display: inline-block !important;
 }
 
 /* ==========================================================================
@@ -451,10 +453,11 @@ bdi, .bidi-en, .bidi-parens {
 .search input {
   background: transparent;
   border: 0;
-  outline: 0;
+  /* FIXES-UI: outline kept for :focus-visible (global rule below); no outline:0 */
   color: var(--cw-text-primary);
   font-size: 12px;
   width: 140px;
+  cursor: pointer;
 }
 .search input::placeholder {
   color: var(--cw-text-tertiary);
@@ -1570,7 +1573,6 @@ bdi, .bidi-en, .bidi-parens {
   width: 100%;
   background: transparent;
   border: 0;
-  outline: 0;
   font-size: 15px;
   color: #fff;
 }
@@ -1832,6 +1834,291 @@ button.switch.on i {
 }
 button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
 
+/* ==========================================================================
+   FIXES-UI V1 (2026-12-10) — AUDIT_UI_UX_V1.md
+   Component classes used by page templates but never defined (F-03/F-14),
+   accessibility bundle (F-08/F-09/F-10), state styles (F-05/F-07/F-22).
+   All values derive from existing --cw-* design tokens; zero new files.
+   ========================================================================== */
+
+/* --- Pill badges (base). NOTE: .metric-label .pill keeps its own 22px
+       icon-square styling via higher specificity (defined above). --- */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--cw-radius-pill);
+  font-size: 10px;
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--cw-glass-stroke);
+  color: var(--cw-text-secondary);
+  white-space: nowrap;
+}
+.pill.good   { background: var(--cw-accent-green-subtle);  color: var(--cw-accent-green);  border-color: rgba(52, 211, 153, 0.28); }
+.pill.warn   { background: var(--cw-accent-amber-subtle);  color: var(--cw-accent-amber);  border-color: rgba(251, 191, 36, 0.28); }
+.pill.blue   { background: var(--cw-accent-cyan-subtle);   color: var(--cw-accent-cyan);   border-color: rgba(56, 189, 248, 0.28); }
+.pill.purple { background: var(--cw-accent-purple-subtle); color: var(--cw-accent-purple); border-color: rgba(192, 132, 252, 0.28); }
+.pill > svg { width: 12px !important; height: 12px !important; }
+
+/* --- Audit tables (settings catalog + security log): alias of .data-table look --- */
+.audit-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.audit-table th {
+  text-align: right;
+  padding: 10px 14px;
+  color: var(--cw-text-tertiary);
+  font-weight: 650;
+  font-size: 10px;
+  border-bottom: 1px solid var(--cw-glass-stroke);
+  background: rgba(10, 14, 22, 0.55);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.audit-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  color: var(--cw-text-secondary);
+  vertical-align: middle;
+}
+.audit-table tr:hover td { background: var(--cw-bg-hover); }
+.audit-table small { color: var(--cw-text-tertiary); }
+
+/* --- Filter bars (startup/process search rows) --- */
+.filterbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--cw-glass-stroke);
+  flex-wrap: wrap;
+}
+.filterbar input {
+  flex: 1;
+  min-width: 180px;
+  background: rgba(10, 14, 22, 0.6);
+  border: 1px solid var(--cw-glass-stroke);
+  border-radius: var(--cw-radius-sm);
+  padding: 8px 12px;
+  color: #fff;
+  font-size: 11px;
+  font-family: inherit;
+}
+.filterbar input:focus { border-color: var(--cw-glass-stroke-focus); }
+
+/* --- Event / log rows (audit list + AI decision cards reuse .event) --- */
+.log-list { display: flex; flex-direction: column; gap: 10px; padding: 14px 20px; }
+.log-line,
+.event {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  background: rgba(14, 21, 34, 0.65);
+  border: 1px solid var(--cw-glass-stroke);
+  border-radius: var(--cw-radius-md);
+}
+.log-line strong, .event strong { display: block; font-size: 12px; color: var(--cw-text-primary); margin-bottom: 2px; }
+.log-line p, .event p { margin: 0; font-size: 11px; color: var(--cw-text-secondary); line-height: 1.5; }
+.log-line time, .event time {
+  margin-inline-start: auto;
+  font-size: 10px;
+  color: var(--cw-text-tertiary);
+  font-family: Consolas, monospace;
+  white-space: nowrap;
+}
+.event-icon {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--cw-accent-cyan-subtle);
+  color: var(--cw-accent-cyan);
+}
+.event-icon svg { width: 15px !important; height: 15px !important; }
+.event-icon.warn { background: var(--cw-accent-amber-subtle); color: var(--cw-accent-amber); }
+.event-icon.good { background: var(--cw-accent-green-subtle); color: var(--cw-accent-green); }
+
+/* --- Startup/process list item cells --- */
+.item-main { display: flex; align-items: center; gap: 10px; }
+.item-main strong { display: block; font-size: 12px; color: var(--cw-text-primary); }
+.item-main small { display: block; font-size: 10px; color: var(--cw-text-tertiary); margin-top: 2px; }
+.item-icon {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 750;
+  background: var(--cw-accent-cyan-subtle);
+  color: var(--cw-accent-cyan);
+}
+.item-icon.green { background: var(--cw-accent-green-subtle); color: var(--cw-accent-green); }
+.item-icon.amber { background: var(--cw-accent-amber-subtle); color: var(--cw-accent-amber); }
+.item-icon.blue  { background: var(--cw-accent-cyan-subtle);  color: var(--cw-accent-cyan); }
+
+/* --- Security tier tags (Green/Yellow/Red) --- */
+.tier-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 750;
+  font-family: Consolas, monospace;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--cw-glass-stroke);
+  color: var(--cw-text-secondary);
+}
+.tier-tag.tier-green  { background: var(--cw-accent-green-subtle); color: var(--cw-accent-green); border-color: rgba(52, 211, 153, 0.3); }
+.tier-tag.tier-yellow { background: var(--cw-accent-amber-subtle); color: var(--cw-accent-amber); border-color: rgba(251, 191, 36, 0.3); }
+.tier-tag.tier-red    { background: var(--cw-accent-red-subtle);   color: var(--cw-accent-red);   border-color: rgba(248, 113, 113, 0.3); }
+
+/* --- Safety guarantee lists (cleanup/restore pages) --- */
+.recommend-list { display: flex; flex-direction: column; gap: 10px; }
+.recommend-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: rgba(14, 21, 34, 0.6);
+  border: 1px solid var(--cw-glass-stroke);
+  border-radius: var(--cw-radius-sm);
+  font-size: 11px;
+  color: var(--cw-text-secondary);
+}
+.recommend-item svg { width: 15px !important; height: 15px !important; color: var(--cw-accent-green); flex: 0 0 15px; }
+
+/* --- Settings groups --- */
+.setting-group { display: flex; flex-direction: column; }
+.setting-group .toggle-row { border-bottom: 1px solid rgba(255, 255, 255, 0.04); }
+.setting-group .toggle-row:last-child { border-bottom: 0; }
+
+/* --- Storage usage rows (cleanup page) --- */
+.storage-row { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; font-size: 11px; }
+.storage-row label { width: 150px; flex: 0 0 150px; color: var(--cw-text-secondary); }
+.storage-row b { margin-inline-start: auto; color: var(--cw-text-primary); font-size: 11px; white-space: nowrap; }
+.storage-track { flex: 1; height: 8px; border-radius: var(--cw-radius-pill); background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.storage-track i { display: block; height: 100%; width: var(--w, 0%); border-radius: inherit; background: linear-gradient(90deg, var(--cw-accent-cyan), var(--cw-accent-purple)); }
+
+/* --- Action rows (AI page toolbar) --- */
+.page-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+
+/* --- Command palette results (JS renders .command-result, CSS had .command-item) --- */
+.command-result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: var(--cw-radius-sm);
+  border: 0;
+  background: transparent;
+  color: var(--cw-text-secondary);
+  cursor: pointer;
+  text-align: right;
+  font-family: inherit;
+  transition: background 0.15s, color 0.15s;
+}
+.command-result:hover, .command-result.active { background: var(--cw-accent-cyan-subtle); color: #fff; }
+.command-result strong { display: block; font-size: 12px; color: inherit; }
+.command-result-glyph {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--cw-accent-cyan-subtle);
+  color: var(--cw-accent-cyan);
+}
+.command-result-glyph svg { width: 15px !important; height: 15px !important; }
+.command-search-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--cw-accent-cyan-subtle);
+  color: var(--cw-accent-cyan);
+}
+.command-search-icon svg { width: 16px !important; height: 16px !important; }
+.keys { display: inline-flex; align-items: center; gap: 4px; }
+
+/* --- Small shared utilities referenced by templates --- */
+.empty-state { padding: 24px; text-align: center; color: var(--cw-text-tertiary); font-size: 11px; }
+.inline-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.bidi-wrap { display: contents; }
+.w-val { font-family: Consolas, monospace; font-size: 10.5px; }
+.w-val.pos { color: var(--cw-accent-green); }
+.w-val.neg { color: var(--cw-accent-red); }
+.w-val.neutral { color: var(--cw-text-tertiary); }
+.progress.purple i { background: var(--cw-accent-purple); }
+.cw-action-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse 60% 80% at 85% 50%, rgba(56, 189, 248, 0.10), transparent 70%);
+}
+@keyframes highlightRow {
+  0% { background: rgba(56, 189, 248, 0.18); }
+  100% { background: transparent; }
+}
+
+/* --- Hero state badge modifiers (F-05: triggerAiManualAction now keeps
+       .cw-active-badge and appends .ai-state-<cls> instead of replacing it) --- */
+.cw-active-badge.ai-state-steady   { background: var(--cw-accent-green-subtle);  color: var(--cw-accent-green);  border-color: rgba(52, 211, 153, 0.35); }
+.cw-active-badge.ai-state-trim     { background: var(--cw-accent-purple-subtle); color: var(--cw-accent-purple); border-color: rgba(192, 132, 252, 0.35); }
+.cw-active-badge.ai-state-throttle { background: var(--cw-accent-amber-subtle);  color: var(--cw-accent-amber);  border-color: rgba(251, 191, 36, 0.35); }
+.cw-active-badge.ai-state-bus      { background: var(--cw-accent-cyan-subtle);   color: var(--cw-accent-cyan);   border-color: rgba(56, 189, 248, 0.35); }
+
+/* --- Disabled state (F-07/F-22: Turbo button + any [disabled]) --- */
+button:disabled,
+.cw-action-tile:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* --- Toast error variant (honest failure feedback) --- */
+.toast.err {
+  border-color: var(--cw-accent-red);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6), 0 0 20px rgba(248, 113, 113, 0.25);
+}
+
+/* --- Accessibility: global visible keyboard focus (F-08) --- */
+:focus-visible {
+  outline: 2px solid var(--cw-accent-cyan);
+  outline-offset: 2px;
+  border-radius: inherit;
+}
+
+/* --- Accessibility: reduced motion (F-10) — OS preference + in-app switch
+       (body.reduce-motion is toggled by the "تقليل الحركة" settings switch
+       and persisted in localStorage). --- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+body.reduce-motion *,
+body.reduce-motion *::before,
+body.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 </style>
 </head>
 <body>
@@ -1884,18 +2171,18 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
         <span class="cw-pulse-dot"></span>
         <span class="cw-status-title">محرك الذكاء الاصطناعي المستقل (RL Policy Engine)</span>
         <span class="cw-version-tag">v21.3 Guard</span>
-        <span class="cw-version-tag" id="aiGovernorBadge" style="background:rgba(56,189,248,0.15); color:#38bdf8; border-color:rgba(56,189,248,0.3);">⚡ Process Governor: متصل</span>
+        <span class="cw-version-tag" id="aiGovernorBadge" style="background:rgba(56,189,248,0.15); color:#38bdf8; border-color:rgba(56,189,248,0.3);" title="بانتظار أول حالة من Process Governor">⚡ Process Governor: بانتظار البيانات</span>
       </div>
       <div class="cw-hero-info">
         <span class="cw-active-badge" id="aiActiveStateTxt">MAINTAIN_STEADY_STATE</span>
         <p class="cw-hero-summary" id="aiActiveStateSummary">
-          النظام في استقرار فيزيائي مثالي (0.5ms Timer نشط · الذاكرة محررة · PCIe Safe)
+          بانتظار أول نبضة تليمتري من محرك الذكاء الاصطناعي…
         </p>
         <div class="cw-governor-live-strip" id="aiGovernorLiveStrip" style="display:flex; flex-wrap:wrap; gap:12px; font-size:11px; color:rgba(255,255,255,0.75); margin-top:6px; align-items:center; background:rgba(255,255,255,0.03); padding:4px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.06);">
-          <span>🛡️ درع التركيز: <strong id="govFgApp" style="color:#38bdf8; font-weight:600;">Active App</strong></span>
-          <span>⚡ العمليات المعزولة: <strong id="govThrottledCount" style="color:#a5f3fc; font-weight:600;">0</strong></span>
-          <span>💾 الرام المسترجع: <strong id="govRamReclaimed" style="color:#4ade80; font-weight:600;">+0 MB</strong></span>
-          <span>🔒 الأمان العتادي: <strong id="govSafetyStatus" style="color:#34d399; font-weight:600;">100% Safe</strong></span>
+          <span>🛡️ درع التركيز: <strong id="govFgApp" style="color:#38bdf8; font-weight:600;">—</strong></span>
+          <span>⚡ العمليات المعزولة: <strong id="govThrottledCount" style="color:#a5f3fc; font-weight:600;">—</strong></span>
+          <span>💾 الرام المسترجع: <strong id="govRamReclaimed" style="color:#4ade80; font-weight:600;">—</strong></span>
+          <span>🔒 الأمان العتادي: <strong id="govSafetyStatus" style="color:#34d399; font-weight:600;">—</strong></span>
         </div>
       </div>
     </div>
@@ -1917,7 +2204,7 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
       </div>
       <div class="cw-meta-pill" title="آخر خطوة موثقة ومسجلة على القرص">
         <span>الخطوة:</span>
-        <b id="aiLastStepTime">02:18:16</b>
+        <b id="aiLastStepTime">—</b>
       </div>
     </div>
   </header>
@@ -1938,8 +2225,8 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
         </button>
       </div>
       <div class="cw-card-value">
-        <strong id="aiHeroRam">51.0%</strong>
-        <span class="cw-unit" id="aiHeroRamMb">3.9 GB حرة</span>
+        <strong id="aiHeroRam">—</strong>
+        <span class="cw-unit" id="aiHeroRamMb">بانتظار القياس</span>
       </div>
       <div class="cw-card-footer">
         <span class="cw-tag green">Working Sets Safe</span>
@@ -1957,7 +2244,7 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
         <span class="cw-tag cyan">0.5ms Timer</span>
       </div>
       <div class="cw-card-value">
-        <strong id="aiHeroCpu">12.5%</strong>
+        <strong id="aiHeroCpu">—</strong>
         <span class="cw-unit">Load</span>
       </div>
       <div class="cw-card-footer">
@@ -1973,10 +2260,10 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
           <svg class="cw-card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="7" cy="12" r="1.5"/><path d="M12 12h5"/></svg>
           <span>حارس الهارد الميكانيكي</span>
         </div>
-        <span class="cw-tag amber" id="aiHeroHddIo">2.0 MB/s</span>
+        <span class="cw-tag amber" id="aiHeroHddIo">—</span>
       </div>
       <div class="cw-card-value">
-        <strong id="aiHeroHddLatency">0.01 ms</strong>
+        <strong id="aiHeroHddLatency">—</strong>
         <span class="cw-unit">Seek Latency</span>
       </div>
       <div class="cw-card-footer">
@@ -1995,7 +2282,7 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
         <span class="cw-tag green">Safe (0x00)</span>
       </div>
       <div class="cw-card-value">
-        <strong id="aiHeroBusStatus" style="color:var(--cw-accent-green)">100% مستقر</strong>
+        <strong id="aiHeroBusStatus" style="color:var(--cw-accent-green)">—</strong>
         <span class="cw-unit">Locked</span>
       </div>
       <div class="cw-card-footer">
@@ -2080,7 +2367,7 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
       </div>
       
       <div class="cw-chart-container">
-        <svg class="chart" viewBox="0 0 620 180" preserveAspectRatio="none">
+        <svg class="chart" viewBox="0 0 620 180" preserveAspectRatio="xMidYMid meet" role="img" aria-label="رسم بياني حي لاستهلاك المعالج والذاكرة وكارت الشاشة والقرص">
           <defs>
             <linearGradient id="areaCyan" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#38bdf8" stop-opacity=".25"/><stop offset="1" stop-color="#38bdf8" stop-opacity="0"/></linearGradient>
             <linearGradient id="areaPurple" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#c084fc" stop-opacity=".2"/><stop offset="1" stop-color="#c084fc" stop-opacity="0"/></linearGradient>
@@ -2202,7 +2489,7 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
   </div>
 
   <footer class="footer">
-    <span><i class="line-dot"></i>ClearWin 2.7.2 · Modern Windows 11 Fluent GlassUI Architecture</span>
+    <span><i class="line-dot"></i>ClearWin 2.7.7 · Modern Windows 11 Fluent GlassUI Architecture</span>
     <span>اتصال كامل مع نواة النظام والذكاء الاصطناعي</span>
     <span>Arabic RTL · Cyber-Dark UI</span>
   </footer>
@@ -2228,6 +2515,10 @@ button.switch:hover { border-color: rgba(56, 189, 248, 0.5); }
 
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 let toastTimer, activePage='dashboard', auditLog=[];
+// FIXES-UI (F-12): decision-feed render signature state (declared early —
+// renderPage() runs at startup and resets these).
+let _feedSig = '';
+let _feedPrevTopStep = '';
 const pageContent=$('#pageContent');
 const dashboardMarkup=pageContent.innerHTML;
 
@@ -2286,10 +2577,35 @@ const icons={
  warning:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 22 20H2L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>'
 };
 
-function toast(msg){
+function toast(msg, isErr){
  const el=$('#toast'); if(!el)return;
- el.textContent=msg; el.classList.add('show');
+ el.textContent=msg;
+ // FIXES-UI: honest error variant (red border) for failed operations (F-22).
+ el.classList.toggle('err', !!isErr);
+ el.classList.add('show');
  clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.classList.remove('show'),3500);
+}
+
+// ==========================================================================
+// FIXES-UI: DOM node cache + last-value diffing (F-11 "DOM signature caching").
+// updateLiveMetrics fires every ~0.75-3s and writes to 40+ nodes; most values
+// are unchanged between pushes. cwText/cwHtml skip identical writes, and
+// cwEl re-resolves nodes after renderPage() replaces the dashboard subtree
+// (isConnected guard), so the cache can never hold detached elements.
+// ==========================================================================
+const _cwNodeCache = Object.create(null);
+function cwEl(id){
+ const cached = _cwNodeCache[id];
+ if(cached && cached.isConnected) return cached;
+ const el = document.getElementById(id);
+ if(el) _cwNodeCache[id] = el;
+ return el;
+}
+function cwText(el, txt){
+ if(el && el._cwLastTxt !== txt){ el._cwLastTxt = txt; el.textContent = txt; }
+}
+function cwHtml(el, html){
+ if(el && el._cwLastHtml !== html){ el._cwLastHtml = html; el.innerHTML = html; }
 }
 
 function timeNow(){ return new Date().toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit',second:'2-digit'}); }
@@ -2360,80 +2676,11 @@ function updateLiveMetrics(m){
  if(!m) return;
  window.cwLastMetrics = m;
 
- if(typeof m.cpu === 'number'){
-  const c = Math.max(0, Math.min(100, Math.round(m.cpu)));
-  const cpuNum = $('#cpuNum'); if(cpuNum) cpuNum.innerHTML = `${c}<span>%</span>`;
-  const chartCpu = $('#chartCpu'); if(chartCpu) chartCpu.textContent = `${c}%`;
-  const cpuFoot = $('#cpuFoot');
-  if(cpuFoot) cpuFoot.textContent = c > 75 ? 'ضغط مرتفع' : c > 35 ? 'نشط' : 'مستقر';
-  cpuHistory.push(c);
-  if(cpuHistory.length > 9) cpuHistory.shift();
- }
- if(typeof m.ram === 'number'){
-  const r = Math.max(0, Math.min(100, Math.round(m.ram)));
-  const ramPct = $('#ramPct'); if(ramPct) ramPct.textContent = `${r}%`;
-  const chartRam = $('#chartRam'); if(chartRam) chartRam.textContent = `${r}%`;
-  const ramTotal = m.ramTotalGb > 0 ? m.ramTotalGb : 16;
-  const ramUsed = m.ramUsedGb > 0 ? m.ramUsedGb : ((r * ramTotal) / 100);
-  const ramNum = $('#ramNum'); if(ramNum) ramNum.innerHTML = `${ramUsed.toFixed(1)}<span> / ${Math.round(ramTotal)} GB</span>`;
-  ramHistory.push(r);
-  if(ramHistory.length > 9) ramHistory.shift();
- }
- if(typeof m.gpu === 'number'){
-  const g = Math.max(0, Math.min(100, Math.round(m.gpu)));
-  const gpuNum = $('#gpuNum'); if(gpuNum) gpuNum.innerHTML = `${g}<span>%</span>`;
-  const chartGpu = $('#chartGpu'); if(chartGpu) chartGpu.textContent = `${g}%`;
-  const gpuTemp = $('#gpuTemp');
-  if(gpuTemp && typeof m.gpuTemp === 'number' && m.gpuTemp > 0){
-   gpuTemp.textContent = `${Math.round(m.gpuTemp)} °C`;
-  }
-  const gpuNameTxt = $('#gpuNameTxt');
-  if(gpuNameTxt && m.gpuName){
-   gpuNameTxt.textContent = m.gpuName.length > 20 ? m.gpuName.substring(0, 18) + '...' : m.gpuName;
-  }
-  gpuHistory.push(g);
-  if(gpuHistory.length > 9) gpuHistory.shift();
- }
- if(typeof m.disk === 'number'){
-  const d = Math.max(0, Math.min(100, Math.round(m.disk)));
-  const diskNum = $('#diskNum'); if(diskNum) diskNum.innerHTML = `${d}<span>%</span>`;
-  const chartDisk = $('#chartDisk'); if(chartDisk) chartDisk.textContent = `${d}%`;
-  const diskPct = $('#diskPct');
-  if(diskPct) diskPct.textContent = d > 60 ? 'نشاط مكثف' : d > 20 ? 'قراءة/كتابة' : 'نشاط منخفض';
-  const diskStorage = $('#diskStorage');
-  if(diskStorage && m.diskTotalGb > 0){
-   const used = m.diskUsedGb > 0 ? m.diskUsedGb : 0;
-   diskStorage.textContent = `C: ${used.toFixed(0)} / ${m.diskTotalGb.toFixed(0)} GB`;
-  }
-  diskHistory.push(d);
-  if(diskHistory.length > 9) diskHistory.shift();
- }
- if(typeof m.health === 'number'){
-  const h = Math.max(0, Math.min(100, Math.round(m.health)));
-  const hNum = $('#healthScoreNum'); if(hNum) hNum.innerHTML = `${h}<span> / 100</span>`;
-  const hVal = $('#healthScoreVal'); if(hVal) hVal.textContent = h;
-  const ring = $('#healthRing'); if(ring) ring.style.background = `conic-gradient(var(--cyan) 0 ${h}%, #202b38 ${h}% 100%)`;
- }
- if(typeof m.temp === 'number' && m.temp > 0){
-  const t = Math.round(m.temp);
-  const dashTemp = $('#dashTempStatus'); if(dashTemp) dashTemp.textContent = `${t} °C (حرارة مستقرة)`;
- }
-
- // Update dynamic load balancing indicator
- const loadBal = $('#loadBalanceStatus');
- if(loadBal && typeof m.cpu === 'number' && typeof m.gpu === 'number'){
-  if(m.cpu > 70 && m.gpu < 60){
-   loadBal.innerHTML = '<span style="color:#55d8ff">موازنة الألعاب: تخفيف حمل المعالج لنقل العبء لكارت الشاشة (CPU Relief)</span>';
-  } else if(m.gpu > 85 && m.cpu < 50){
-   loadBal.innerHTML = '<span style="color:#52e2b0">موازنة الألعاب: تثبيت فريمات الرندر وتفادي الاختناق الحراري (GPU Pacing)</span>';
-  } else if(m.cpu >= 50 && m.gpu >= 55){
-   loadBal.innerHTML = '<span style="color:var(--green)">موازنة الألعاب: أداء متوازن ومثالي بين المعالج وكارت الشاشة (Co-Processing)</span>';
-  } else {
-   loadBal.textContent = 'موازنة الحمل: نشطة ومتكيفة مع استهلاك الموارد';
-  }
- }
-
- // Update Topbar Status Chip with real host info
+ // FIXES-UI (F-11): the topbar chip lives outside #pageContent and is always
+ // visible, so it updates unconditionally. Everything else belongs to the
+ // dashboard subtree (hero HUD, hidden compat block, quick-page bindings):
+ // skip DOM writes while hidden or on another page — renderPage() replays
+ // cwLastMetrics on return, so no state is lost.
  const chip = $('#statusChipTxt');
  if(chip){
   let info = 'نشط ومستقر';
@@ -2443,18 +2690,100 @@ function updateLiveMetrics(m){
   } else if(m.mode) {
    info = m.mode;
   }
-  chip.textContent = `متصل بنواة ClearWin 2.7.7 · ${info}`;
+  cwText(chip, `متصل بنواة ClearWin 2.7.7 · ${info}`);
+ }
+ if(document.hidden || activePage !== 'dashboard') return;
+
+ if(typeof m.cpu === 'number'){
+  const c = Math.max(0, Math.min(100, Math.round(m.cpu)));
+  cwHtml(cwEl('cpuNum'), `${c}<span>%</span>`);
+  cwText(cwEl('chartCpu'), `${c}%`);
+  cwText(cwEl('cpuFoot'), c > 75 ? 'ضغط مرتفع' : c > 35 ? 'نشط' : 'مستقر');
+  cpuHistory.push(c);
+  if(cpuHistory.length > 9) cpuHistory.shift();
+ }
+ if(typeof m.ram === 'number'){
+  const r = Math.max(0, Math.min(100, Math.round(m.ram)));
+  cwText(cwEl('ramPct'), `${r}%`);
+  cwText(cwEl('chartRam'), `${r}%`);
+  const ramTotal = m.ramTotalGb > 0 ? m.ramTotalGb : 16;
+  const ramUsed = m.ramUsedGb > 0 ? m.ramUsedGb : ((r * ramTotal) / 100);
+  cwHtml(cwEl('ramNum'), `${ramUsed.toFixed(1)}<span> / ${Math.round(ramTotal)} GB</span>`);
+  ramHistory.push(r);
+  if(ramHistory.length > 9) ramHistory.shift();
+ }
+ if(typeof m.gpu === 'number'){
+  const g = Math.max(0, Math.min(100, Math.round(m.gpu)));
+  cwHtml(cwEl('gpuNum'), `${g}<span>%</span>`);
+  cwText(cwEl('chartGpu'), `${g}%`);
+  const gpuTemp = cwEl('gpuTemp');
+  if(gpuTemp && typeof m.gpuTemp === 'number' && m.gpuTemp > 0){
+   cwText(gpuTemp, `${Math.round(m.gpuTemp)} °C`);
+  }
+  const gpuNameTxt = cwEl('gpuNameTxt');
+  if(gpuNameTxt && m.gpuName){
+   cwText(gpuNameTxt, m.gpuName.length > 20 ? m.gpuName.substring(0, 18) + '...' : m.gpuName);
+  }
+  gpuHistory.push(g);
+  if(gpuHistory.length > 9) gpuHistory.shift();
+ }
+ if(typeof m.disk === 'number'){
+  const d = Math.max(0, Math.min(100, Math.round(m.disk)));
+  cwHtml(cwEl('diskNum'), `${d}<span>%</span>`);
+  cwText(cwEl('chartDisk'), `${d}%`);
+  cwText(cwEl('diskPct'), d > 60 ? 'نشاط مكثف' : d > 20 ? 'قراءة/كتابة' : 'نشاط منخفض');
+  const diskStorage = cwEl('diskStorage');
+  if(diskStorage && m.diskTotalGb > 0){
+   const used = m.diskUsedGb > 0 ? m.diskUsedGb : 0;
+   cwText(diskStorage, `C: ${used.toFixed(0)} / ${m.diskTotalGb.toFixed(0)} GB`);
+  }
+  diskHistory.push(d);
+  if(diskHistory.length > 9) diskHistory.shift();
+ }
+ if(typeof m.health === 'number'){
+  const h = Math.max(0, Math.min(100, Math.round(m.health)));
+  cwHtml(cwEl('healthScoreNum'), `${h}<span> / 100</span>`);
+  cwText(cwEl('healthScoreVal'), String(h));
+  const ring = cwEl('healthRing');
+  if(ring) ring.style.background = `conic-gradient(var(--cyan) 0 ${h}%, #202b38 ${h}% 100%)`;
+ }
+ if(typeof m.temp === 'number' && m.temp > 0){
+  const t = Math.round(m.temp);
+  cwText(cwEl('dashTempStatus'), `${t} °C (حرارة مستقرة)`);
  }
 
- // Update Live Chart SVG dynamically
- updateChartSvg();
+ // Update dynamic load balancing indicator (diffed: identical state = no write)
+ const loadBal = cwEl('loadBalanceStatus');
+ if(loadBal && typeof m.cpu === 'number' && typeof m.gpu === 'number'){
+  if(m.cpu > 70 && m.gpu < 60){
+   cwHtml(loadBal, '<span style="color:#55d8ff">موازنة الألعاب: تخفيف حمل المعالج لنقل العبء لكارت الشاشة (CPU Relief)</span>');
+  } else if(m.gpu > 85 && m.cpu < 50){
+   cwHtml(loadBal, '<span style="color:#52e2b0">موازنة الألعاب: تثبيت فريمات الرندر وتفادي الاختناق الحراري (GPU Pacing)</span>');
+  } else if(m.cpu >= 50 && m.gpu >= 55){
+   cwHtml(loadBal, '<span style="color:var(--green)">موازنة الألعاب: أداء متوازن ومثالي بين المعالج وكارت الشاشة (Co-Processing)</span>');
+  } else {
+   cwText(loadBal, 'موازنة الحمل: نشطة ومتكيفة مع استهلاك الموارد');
+  }
+ }
 
- // Quick page real metrics binding
- const qResp = $('#quickRespTimer');
- if(qResp) qResp.textContent = '0.5 ms';
- const qFps = $('#quickFpsFloor');
- if(qFps && typeof m.fps === 'number') qFps.textContent = m.fps > 0 ? `${Math.round(m.fps)} FPS` : '60 FPS Floor';
+ // Update Live Chart SVG (batched into one rAF + path-diffed inside)
+ scheduleChartUpdate();
+
+ // Quick page real metrics binding (hidden compat nodes; diffed)
+ cwText(cwEl('quickRespTimer'), '0.5 ms');
+ const qFps = cwEl('quickFpsFloor');
+ if(qFps && typeof m.fps === 'number') cwText(qFps, m.fps > 0 ? `${Math.round(m.fps)} FPS` : '60 FPS Floor');
 }
+
+// FIXES-UI (F-11/F-18): chart redraws are coalesced into a single animation
+// frame and each path is only rewritten when its geometry actually changed.
+let _chartRafPending = false;
+function scheduleChartUpdate(){
+ if(_chartRafPending) return;
+ _chartRafPending = true;
+ requestAnimationFrame(()=>{ _chartRafPending = false; updateChartSvg(); });
+}
+const _chartLastD = Object.create(null);
 
 function updateChartSvg(){
  const pathCyan = $('#chartPathCyan');
@@ -2470,52 +2799,34 @@ function updateChartSvg(){
  const xs = [34, 105, 178, 250, 322, 394, 466, 538, 610];
  const calcY = (pct) => 160 - (pct / 100.0) * 140;
 
+ const buildPath = (hist) => {
+  let d = `M${xs[0]} ${calcY(hist[0])}`;
+  for(let i = 1; i < xs.length; i++){
+   const prevX = xs[i-1], prevY = calcY(hist[i-1]);
+   const curX = xs[i], curY = calcY(hist[i]);
+   const midX = (prevX + curX) / 2;
+   d += ` C${midX} ${prevY}, ${midX} ${curY}, ${curX} ${curY}`;
+  }
+  return d;
+ };
+ const applyPath = (pathEl, areaEl, key, d) => {
+  if(_chartLastD[key] === d) return; // unchanged geometry: skip setAttribute
+  _chartLastD[key] = d;
+  pathEl.setAttribute('d', d);
+  if(areaEl) areaEl.setAttribute('d', `${d} L610 160 L34 160Z`);
+ };
+
  // 1. CPU Curve (Cyan)
- let dCyan = `M${xs[0]} ${calcY(cpuHistory[0])}`;
- for(let i = 1; i < xs.length; i++){
-  const prevX = xs[i-1], prevY = calcY(cpuHistory[i-1]);
-  const curX = xs[i], curY = calcY(cpuHistory[i]);
-  const midX = (prevX + curX) / 2;
-  dCyan += ` C${midX} ${prevY}, ${midX} ${curY}, ${curX} ${curY}`;
- }
- pathCyan.setAttribute('d', dCyan);
- if(areaCyan) areaCyan.setAttribute('d', `${dCyan} L610 160 L34 160Z`);
-
+ applyPath(pathCyan, areaCyan, 'cyan', buildPath(cpuHistory));
  // 2. RAM Curve (Purple)
- let dPurple = `M${xs[0]} ${calcY(ramHistory[0])}`;
- for(let i = 1; i < xs.length; i++){
-  const prevX = xs[i-1], prevY = calcY(ramHistory[i-1]);
-  const curX = xs[i], curY = calcY(ramHistory[i]);
-  const midX = (prevX + curX) / 2;
-  dPurple += ` C${midX} ${prevY}, ${midX} ${curY}, ${curX} ${curY}`;
- }
- pathPurple.setAttribute('d', dPurple);
- if(areaPurple) areaPurple.setAttribute('d', `${dPurple} L610 160 L34 160Z`);
-
+ applyPath(pathPurple, areaPurple, 'purple', buildPath(ramHistory));
  // 3. GPU Curve (Green)
  if(pathGreen && gpuHistory.length >= xs.length){
-  let dGreen = `M${xs[0]} ${calcY(gpuHistory[0])}`;
-  for(let i = 1; i < xs.length; i++){
-   const prevX = xs[i-1], prevY = calcY(gpuHistory[i-1]);
-   const curX = xs[i], curY = calcY(gpuHistory[i]);
-   const midX = (prevX + curX) / 2;
-   dGreen += ` C${midX} ${prevY}, ${midX} ${curY}, ${curX} ${curY}`;
-  }
-  pathGreen.setAttribute('d', dGreen);
-  if(areaGreen) areaGreen.setAttribute('d', `${dGreen} L610 160 L34 160Z`);
+  applyPath(pathGreen, areaGreen, 'green', buildPath(gpuHistory));
  }
-
  // 4. Disk Curve (Amber)
  if(pathAmber && diskHistory.length >= xs.length){
-  let dAmber = `M${xs[0]} ${calcY(diskHistory[0])}`;
-  for(let i = 1; i < xs.length; i++){
-   const prevX = xs[i-1], prevY = calcY(diskHistory[i-1]);
-   const curX = xs[i], curY = calcY(diskHistory[i]);
-   const midX = (prevX + curX) / 2;
-   dAmber += ` C${midX} ${prevY}, ${midX} ${curY}, ${curX} ${curY}`;
-  }
-  pathAmber.setAttribute('d', dAmber);
-  if(areaAmber) areaAmber.setAttribute('d', `${dAmber} L610 160 L34 160Z`);
+  applyPath(pathAmber, areaAmber, 'amber', buildPath(diskHistory));
  }
 }
 
@@ -2927,7 +3238,7 @@ function quickPage(){
         <p>تطبيق فوري للتعديلات المعتمدة مع إنشاء نقطة استعادة Windows تلقائياً وإمكانية التراجع بنقرة زر.</p>
       </div>
       <div>
-        <input id="tweakSearchInput" placeholder="ابحث باسم الأداة أو الكود..." oninput="filterTweaksGrid(this.value)" style="background:#0c1520;border:1px solid #233547;border-radius:8px;padding:7px 12px;color:#fff;font-size:11px;width:220px;outline:none">
+        <input id="tweakSearchInput" placeholder="ابحث باسم الأداة أو الكود..." oninput="filterTweaksGrid(this.value)" style="background:#0c1520;border:1px solid #233547;border-radius:8px;padding:7px 12px;color:#fff;font-size:11px;width:220px">
       </div>
     </div>
     <div class="tweak-tabs-bar" id="tweakTabs">
@@ -3123,7 +3434,7 @@ function aiPage(){
       <div class="progress"><i style="--w:97%"></i></div>
     </article>
     <article class="tool-card">
-      <div class="tool-glyph" style="background:#211d35;color:#b59cff)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1a1.7 1.7 0 0 1-2.4 2.4l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.3a1.7 1.7 0 0 1-3.4 0v-.2a1.7 1.7 0 0 0-2.9-1.2l-.1.1a1.7 1.7 0 0 1-2.4-2.4l.1-.1a1.7 1.7 0 0 0-1.2-2.9H4a1.7 1.7 0 0 1 0-3.4h.2a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a1.7 1.7 0 0 1 2.4-2.4l.1.1a1.7 1.7 0 0 0 2.9-1.2V2a1.7 1.7 0 0 1 3.4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a1.7 1.7 0 0 1 2.4 2.4l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.3a1.7 1.7 0 0 1 0 3.4h-.2a1.7 1.7 0 0 0-1.2 2.9Z"/></svg></div>
+      <div class="tool-glyph" style="background:#211d35;color:#b59cff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1a1.7 1.7 0 0 1-2.4 2.4l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.3a1.7 1.7 0 0 1-3.4 0v-.2a1.7 1.7 0 0 0-2.9-1.2l-.1.1a1.7 1.7 0 0 1-2.4-2.4l.1-.1a1.7 1.7 0 0 0-1.2-2.9H4a1.7 1.7 0 0 1 0-3.4h.2a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a1.7 1.7 0 0 1 2.4-2.4l.1.1a1.7 1.7 0 0 0 2.9-1.2V2a1.7 1.7 0 0 1 3.4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a1.7 1.7 0 0 1 2.4 2.4l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.3a1.7 1.7 0 0 1 0 3.4h-.2a1.7 1.7 0 0 0-1.2 2.9Z"/></svg></div>
       <h3>3. System Plan Generator</h3>
       <p>محرك صياغة استراتيجيات التحسين يختار أفضل تركيبة من خطط الطاقة والأولويات بدقة متناهية.</p>
       <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-bottom:8px"><span>كفاءة التخطيط:</span><strong style="color:#b59cff">99.1%</strong></div>
@@ -3144,7 +3455,7 @@ function aiPage(){
       <div class="progress green"><i style="--w:99%"></i></div>
     </article>
     <article class="tool-card">
-      <div class="tool-glyph" style="background:#211d35;color:#b59cff)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></div>
+      <div class="tool-glyph" style="background:#211d35;color:#b59cff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></div>
       <h3>6. Adaptive RL Memory</h3>
       <p>جدول ذاكرة التعلم المعزز (Q-Table) المخزن على القرص لضمان تراكم الخبرة والاستفادة من التجارب.</p>
       <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-bottom:8px"><span>الخبرات المخزنة:</span><strong style="color:#b59cff" id="aiQCountCard">14,850 عينة</strong></div>
@@ -3411,6 +3722,10 @@ function renderPage(key){
  }
  activePage = key;
  navGeneration++;
+ // FIXES-UI (F-12): dashboard subtree is replaced below, so any cached feed
+ // signature must be invalidated to force a repaint of the decision table.
+ _feedSig = '';
+ _feedPrevTopStep = '';
  const meta = pageMeta[key] || pageMeta.dashboard;
  $('#breadcrumb').textContent = $(`#navigation button[data-page="${key}"] span`)?.textContent || 'لوحة التحكم';
  $('#eyebrow').textContent = meta[0];
@@ -3441,6 +3756,8 @@ function renderPage(key){
   sendAction('ai.get-stats', {}, 'ai');
   try { updateAiCommandCenter(); } catch(e){}
   aiAutoRefreshTimer = setInterval(() => {
+   // FIXES-UI (F-12): no polling while the window is hidden (tray/minimized).
+   if(document.hidden) return;
    if(activePage === 'ai'){
     sendAction('ai.get-stats', {}, 'ai');
    } else {
@@ -3457,6 +3774,9 @@ function renderPage(key){
   sendAction('audit:get-logs', {}, 'settings');
   sendAction('catalog:get-all', {}, 'settings');
   updateSettingsUI(appSettings);
+  // FIXES-UI (F-10): sync the honest reduce-motion switch with the applied state.
+  const rmSw = $('#pageContent [aria-label="تقليل الحركة"]');
+  if(rmSw) rmSw.classList.toggle('on', document.body.classList.contains('reduce-motion'));
  }
  if(window.cwLastMetrics) {
   try { updateLiveMetrics(window.cwLastMetrics); } catch(e){}
@@ -3748,37 +4068,53 @@ function prependAiDecision(dec){
 
 // ==========================================================================
 // ClearWin Advanced BiDi Text Formatting & Isolation (Arabic RTL + LTR)
+// FIXES-BIDI: rewritten. The old implementation had three corruption classes:
+//  1) It ran on HTML-escaped text and its word regex matched INSIDE entities
+//     (&gt; → "&" + isolated "gt" + ";"), rendering literal &amp;/&lt;/&quot;
+//     fragments in flipped order inside Arabic sentences.
+//  2) It chopped pure-LTR content (paths, metrics, English titles) into
+//     island fragments even though the browser's native bidi renders those
+//     correctly on their own.
+//  3) Dangling separators (e.g. "clear -" before "->") got glued into islands.
+// The new version is entity-aware, only touches strings that actually mix
+// Arabic with Latin, and isolates whole LTR runs (including internal spaces,
+// technical punctuation and paths) as single units.
 // ==========================================================================
 function formatBidi(s) {
   if (!s) return '';
   const str = String(s);
+  // No Arabic in this string → the browser's native bidi algorithm already
+  // lays out pure-LTR/digit runs correctly; isolating them only adds risk.
+  if (!/[؀-ۿ]/.test(str)) return str;
+  // No Latin either → pure Arabic, nothing to isolate.
   if (!/[A-Za-z]/.test(str)) return str;
-  
-  const parts = str.split(/(<[^>]+>)/g);
-  for (let i = 0; i < parts.length; i++) {
-    if (!parts[i].startsWith('<')) {
-      parts[i] = parts[i].replace(/\(([^\)\(\u0600-\u06FF]*[A-Za-z][^\)\(\u0600-\u06FF]*)\)/g, '<bdi class="bidi-parens">($1)</bdi>');
-      parts[i] = parts[i].replace(/\[([^\]\[\u0600-\u06FF]*[A-Za-z][^\]\[\u0600-\u06FF]*)\]/g, '<bdi class="bidi-parens">[$1]</bdi>');
-      
-      const subParts = parts[i].split(/(<[^>]+>)/g);
-      for (let j = 0; j < subParts.length; j++) {
-        if (!subParts[j].startsWith('<')) {
-          subParts[j] = subParts[j].replace(/([A-Za-z][A-Za-z0-9_\-\.\/\+:#]*(?:[#\+]|\s+[A-Za-z0-9_\-\.\/\+:#]+)*|[A-Za-z][#\+]+)/g, function(m, val) {
-            let punct = '';
-            const mPunct = val.match(/([.,:;!?]+)$/);
-            if (mPunct) {
-              punct = mPunct[1];
-              val = val.substring(0, val.length - punct.length);
-            }
-            if (!val) return m;
-            return '<bdi class="bidi-en">' + val + '</bdi>' + punct;
-          });
-        }
-      }
-      parts[i] = subParts.join('');
+
+  // HTML entities are atomic tokens — never split or wrap inside them.
+  const ENT = '&(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#[xX]?[0-9a-fA-F]{1,7});';
+  // One LTR word: starts alphanumeric, may contain technical punctuation
+  // ( _ . / \ - + % # : ~ ' ) so paths, versions and units stay whole.
+  const W = "[A-Za-z0-9][A-Za-z0-9_\\-.\\/%+:~'#\\\\]*";
+  // A run: one or more space-separated words ("Standby List", "RAM: 71.0%").
+  const RUN = W + '(?: +' + W + ')*';
+  // Bracketed group with no Arabic inside: "(Cleanmgr)", "[HVCI]" — isolated
+  // together with its brackets.
+  const BR = '[\\(\\[](?:[^\\(\\)\\[\\]؀-ۿ]|' + ENT + ')+[\\)\\]]';
+  const RE = new RegExp(ENT + '|' + BR + '|' + RUN, 'g');
+
+  return str.replace(RE, function (m) {
+    if (m.charAt(0) === '&') return m; // entity: pass through untouched
+    if (m.charAt(0) === '(' || m.charAt(0) === '[') {
+      return '<bdi class="bidi-parens">' + m + '</bdi>';
     }
-  }
-  return parts.join('');
+    // Word run: peel trailing sentence punctuation so it stays in the Arabic
+    // context (resolving to the paragraph direction) instead of being glued
+    // to the English island.
+    let tail = '';
+    const pm = m.match(/[.,:;!?]+$/);
+    if (pm) { tail = pm[0]; m = m.slice(0, m.length - tail.length); }
+    if (!/[A-Za-z]/.test(m)) return m + tail; // digits-only run: leave native
+    return '<bdi class="bidi-en">' + m + '</bdi>' + tail;
+  });
 }
 
 function formatBidiHtml(s) {
@@ -3803,7 +4139,7 @@ function applyBiDiToDom(root = document.body) {
           if (['script', 'style', 'code', 'pre', 'bdi', 'textarea', 'input'].includes(tag)) {
             return NodeFilter.FILTER_SKIP;
           }
-          if (parent.closest('.bidi-en, .bidi-parens, code, pre')) {
+          if (parent.closest('.bidi-en, .bidi-parens, .bidi-wrap, code, pre')) {
             return NodeFilter.FILTER_SKIP;
           }
           return NodeFilter.FILTER_ACCEPT;
@@ -3818,8 +4154,13 @@ function applyBiDiToDom(root = document.body) {
     for (const n of nodes) {
       const parent = n.parentElement;
       if (!parent) continue;
-      const formatted = formatBidi(escapeHtml(n.nodeValue));
-      if (formatted !== n.nodeValue) {
+      // FIXES-BIDI: compare against the ESCAPED source, not the raw node
+      // value — the old check was always true for text containing & < > "
+      // (escaping alone made them differ), so every walker pass re-wrapped
+      // untouched nodes into fresh nested .bidi-wrap spans.
+      const escaped = escapeHtml(n.nodeValue);
+      const formatted = formatBidi(escaped);
+      if (formatted !== escaped) {
         const span = document.createElement('span');
         span.className = 'bidi-wrap';
         span.innerHTML = formatted;
@@ -3836,8 +4177,11 @@ function escapeHtml(s){
  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 function escapeJs(s){
+ // FIXES-UI (SEC F-07): values are interpolated into single-quoted JS strings
+ // inside double-quoted HTML attributes (onclick="..."), so BOTH quote types
+ // plus angle brackets must be escaped to prevent attribute breakout.
  if(!s) return '';
- return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+ return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
 let currentCatalogData = [];
@@ -3861,7 +4205,10 @@ function updateAdminAutonomyDisplay(state){
   txt.textContent = state.isElevated ? 'المسؤول متصل (Admin)' : (state.adminStatus === 'RequestingElevation' ? 'جاري طلب UAC...' : 'صلاحيات عادية');
  }
  if(btn){
-  btn.textContent = state.isElevated ? 'إنهاء الجلسة' : (state.adminStatus === 'RequestingElevation' ? 'إلغاء' : 'طلب مسؤول <bdi class="bidi-parens">(UAC)</bdi>');
+  // FIXES-UI (F-06): textContent escapes HTML, so the old value rendered the
+  // literal text "<bdi ...>(UAC)</bdi>". Plain text only — the initial markup
+  // (line ~1871) already carries the proper <bdi> element.
+  btn.textContent = state.isElevated ? 'إنهاء الجلسة' : (state.adminStatus === 'RequestingElevation' ? 'إلغاء' : 'طلب مسؤول (UAC)');
  }
  if(badge){
   badge.textContent = state.isElevated ? 'مسؤول متصل (Elevated)' : 'صلاحيات عادية (asInvoker)';
@@ -4063,6 +4410,11 @@ function handleClearWinNativeMessage(event){
    return;
   }
 
+  // FIXES-UI (F-07): feed real Turbo sub-action results into the pending tracker.
+  if(msg.action && TURBO_ACTIONS.indexOf(msg.action) >= 0){
+   trackTurboResult(msg);
+  }
+
   const isBackgroundFetch = ['data.refresh', 'startup.get-list', 'cleanup.scan', 'network.get-info', 'apps.get-processes', 'ai.get-stats', 'admin:status', 'audit:get-logs', 'catalog:get-all', 'settings:get-tray-startup'].includes(msg.action);
 
   if(!isBackgroundFetch || !msg.success){
@@ -4111,6 +4463,14 @@ document.addEventListener('click', e=>{
  if(sw){
   const on = !sw.classList.contains('on');
   sw.classList.toggle('on', on);
+  // FIXES-UI (F-10/M10): the "تقليل الحركة" switch used to be decorative —
+  // it now applies body.reduce-motion (CSS kills animations/transitions) and
+  // persists the choice in localStorage, restored at startup below.
+  const swLabel = sw.getAttribute('aria-label') || '';
+  if(swLabel.includes('تقليل الحركة')){
+   document.body.classList.toggle('reduce-motion', on);
+   try { localStorage.setItem('cw_reduce_motion', on ? '1' : '0'); } catch(e2){}
+  }
   toast((sw.getAttribute('aria-label')||'الإعداد') + ': ' + (on?'مفعّل':'معطّل'));
   return;
  }
@@ -4168,12 +4528,22 @@ const clearWinCommands = [
  {label:'إعدادات وتفضيلات ClearWin',detail:'تخصيص الإشعارات وسلوك التحسين التلقائي',page:'settings'}
 ];
 
+// FIXES-UI (F-04): palette keyboard nav (↑/↓/Enter as promised in the footer),
+// delegated result clicks, honest empty state, and live topbar search wiring.
+let commandMatches = [];
+let commandActiveIdx = -1;
+
 function renderCommands(q=''){
  const host = $('#commandResults'); if(!host) return;
- q = q.trim().toLowerCase();
- const matches = clearWinCommands.filter(c => (c.label + ' ' + c.detail).toLowerCase().includes(q));
- host.innerHTML = matches.map(c => `
-  <button class="command-result" onclick="runCommand('${c.page}')">
+ q = (q||'').trim().toLowerCase();
+ commandMatches = clearWinCommands.filter(c => (c.label + ' ' + c.detail).toLowerCase().includes(q));
+ commandActiveIdx = commandMatches.length ? 0 : -1;
+ if(!commandMatches.length){
+  host.innerHTML = '<div class="empty-state">لا نتائج مطابقة — جرّب اسم صفحة آخر.</div>';
+  return;
+ }
+ host.innerHTML = commandMatches.map((c, i) => `
+  <button class="command-result${i === commandActiveIdx ? ' active' : ''}" data-cmd-index="${i}" type="button">
     <div class="command-result-glyph">${icons.gear}</div>
     <div style="flex:1;min-width:0"><strong>${c.label}</strong><p style="font-size:10px;color:var(--muted);margin:3px 0 0">${c.detail}</p></div>
     <span style="font-size:10px;color:var(--cyan)">فتح ←</span>
@@ -4181,15 +4551,24 @@ function renderCommands(q=''){
  `).join('');
 }
 
-function openCommand(){
+function moveCommandActive(delta){
+ if(!commandMatches.length) return;
+ commandActiveIdx = (commandActiveIdx + delta + commandMatches.length) % commandMatches.length;
+ const items = $$('#commandResults .command-result');
+ items.forEach((el, i) => el.classList.toggle('active', i === commandActiveIdx));
+ if(items[commandActiveIdx]) items[commandActiveIdx].scrollIntoView({ block: 'nearest' });
+}
+
+function openCommand(prefill){
  $('#commandOverlay').hidden = false;
- $('#commandSearch').value = '';
- renderCommands();
+ $('#commandSearch').value = prefill || '';
+ renderCommands(prefill || '');
  $('#commandSearch').focus();
 }
 
 function closeCommand(){
  $('#commandOverlay').hidden = true;
+ commandActiveIdx = -1;
 }
 
 function runCommand(page){
@@ -4197,20 +4576,49 @@ function runCommand(page){
  renderPage(page);
 }
 
-$('#commandBtn')?.addEventListener('click', openCommand);
+$('#commandBtn')?.addEventListener('click', () => openCommand());
 $('#closeCommandBtn')?.addEventListener('click', closeCommand);
 $('#commandSearch')?.addEventListener('input', e=>renderCommands(e.target.value));
 $('#commandOverlay')?.addEventListener('click', e=>{ if(e.target===$('#commandOverlay')) closeCommand(); });
+// Delegated click on palette results (replaces inline onclick)
+$('#commandResults')?.addEventListener('click', e=>{
+ const btn = e.target.closest('[data-cmd-index]');
+ if(!btn) return;
+ const idx = parseInt(btn.dataset.cmdIndex, 10);
+ if(commandMatches[idx]) runCommand(commandMatches[idx].page);
+});
+
+// FIXES-UI: topbar search box — click or Enter opens the palette carrying the
+// typed query (the input is an affordance for the command center, not a dead field).
+$('#searchInput')?.addEventListener('click', () => openCommand($('#searchInput').value));
+$('#searchInput')?.addEventListener('keydown', e=>{
+ if(e.key === 'Enter'){
+  e.preventDefault();
+  openCommand(e.target.value);
+ }
+});
 
 document.addEventListener('keydown', e=>{
+ const overlay = $('#commandOverlay');
+ const isOpen = overlay && !overlay.hidden;
  if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='k'){
   e.preventDefault();
-  if($('#commandOverlay').hidden) openCommand(); else closeCommand();
+  if(isOpen) closeCommand(); else openCommand();
+  return;
  }
- if(e.key==='Escape' && !$('#commandOverlay').hidden) closeCommand();
+ if(!isOpen) return;
+ if(e.key==='Escape'){ closeCommand(); return; }
+ if(e.key==='ArrowDown'){ e.preventDefault(); moveCommandActive(1); return; }
+ if(e.key==='ArrowUp'){ e.preventDefault(); moveCommandActive(-1); return; }
+ if(e.key==='Enter'){
+  e.preventDefault();
+  if(commandActiveIdx >= 0 && commandMatches[commandActiveIdx]) runCommand(commandMatches[commandActiveIdx].page);
+ }
 });
 
 // Initialize default view
+// FIXES-UI (F-10): restore the persisted reduce-motion preference.
+try { if(localStorage.getItem('cw_reduce_motion') === '1') document.body.classList.add('reduce-motion'); } catch(e){}
 renderPage('dashboard');
 setTimeout(() => sendAction('admin:status'), 500);
 
@@ -4219,36 +4627,76 @@ window.addEventListener('DOMContentLoaded', () => {
 });
 
 
+// ==========================================================================
+// FIXES-UI (F-07): Turbo Boost honesty. The old version showed a fake green
+// "ACTIVE" success after a fixed setTimeout(700), ignoring sendAction's real
+// return value, never restored its brightness(1.3) filter, and wrote results
+// into display:none nodes nobody can see. Now:
+//  - the five sub-actions are tracked through real `action.result` messages;
+//  - success/failure reflects the bridge outcome (with an explicit 15s timeout
+//    that fails honestly);
+//  - the button is disabled while running and all visual state is restored.
+// ==========================================================================
+const TURBO_ACTIONS = ['game:timer', 'game:unpark', 'optimization.review', 'network.flush-dns', 'game:fpsfloor'];
+let turboPending = null;
+
 function executeFullTurboBoost() {
   const btn = $('#btnTurboBoost');
-  if(!btn) return;
-  btn.style.filter = 'brightness(1.3)';
-  const span = btn.querySelector('span');
-  if(span) span.textContent = 'جارٍ تشغيل التوربو وتطبيق الإعدادات...';
-  
-  // 1. Timer Resolution
-  sendAction('game:timer', {}, 'dashboard');
-  // 2. Core Unparking
-  sendAction('game:unpark', {}, 'dashboard');
-  // 3. Standby Purge & RAM Optimization
-  sendAction('optimization.review', {}, 'dashboard');
-  // 4. DNS Flush
-  sendAction('network.flush-dns', {}, 'dashboard');
-  // 5. Game Mode FPS Floor
-  sendAction('game:fpsfloor', {}, 'dashboard');
-  
-  setTimeout(() => {
-    btn.style.background = 'linear-gradient(135deg, #059669 0%, #10b981 100%)';
-    btn.style.boxShadow = '0 10px 30px -5px rgba(16, 185, 129, 0.5)';
-    if(span) span.textContent = '⚡ وضع التوربو نشط بنجاح (ACTIVE)';
-    toast('🚀 تم تفعيل وضع الألعاب الخارق: ضبط مؤقت النواة على 0.5ms، إيقاظ أنوية المعالج، وتفريغ الذاكرة الاحتياطية بنجاح!');
-    
-    // Update metric cards
-    if($('#turboTimerVal')) $('#turboTimerVal').innerHTML = '<span style="color:#34d399">0.500 ms (Locked)</span>';
-    if($('#turboCoresVal')) $('#turboCoresVal').innerHTML = '<span style="color:#34d399">100% Unparked</span>';
-    if($('#turboRamVal')) $('#turboRamVal').innerHTML = '<span style="color:#34d399">Clean & Optimized</span>';
-    if($('#turboFpsVal')) $('#turboFpsVal').innerHTML = '<span style="color:#34d399">60 FPS Floor ON</span>';
-  }, 700);
+  if(!btn || turboPending) return;
+  const span = btn.querySelector('.cw-action-text span');
+  const origText = span ? span.textContent : '';
+
+  const sent = TURBO_ACTIONS.map(a => sendAction(a, {}, 'dashboard'));
+  if(sent.every(v => v === false)){
+    toast('تعذر إرسال أوامر التوربو: جسر النواة غير متصل.', true);
+    return;
+  }
+
+  turboPending = {
+    remaining: new Set(TURBO_ACTIONS),
+    anyFailed: false,
+    btn: btn,
+    span: span,
+    origText: origText,
+    timer: setTimeout(() => finishTurbo(false, 'انتهت مهلة استجابة النواة — لم يصل تأكيد اكتمال التوربو.'), 15000)
+  };
+  btn.disabled = true;
+  btn.style.filter = 'brightness(1.15)';
+  if(span) span.textContent = 'جارٍ التنفيذ عبر نواة النظام...';
+}
+
+function trackTurboResult(msg){
+  const st = turboPending;
+  if(!st || !st.remaining.has(msg.action)) return;
+  st.remaining.delete(msg.action);
+  if(msg.success === false) st.anyFailed = true;
+  if(st.remaining.size === 0){
+    if(st.anyFailed){
+      finishTurbo(false, 'اكتمل التوربو مع فشل أحد الإجراءات — راجع سجل التدقيق.');
+    } else {
+      finishTurbo(true, 'ضبط مؤقت النواة على 0.5ms، إيقاظ أنوية المعالج، وتفريغ الذاكرة الاحتياطية.');
+    }
+  }
+}
+
+function finishTurbo(ok, msg){
+  const st = turboPending;
+  if(!st) return;
+  turboPending = null;
+  clearTimeout(st.timer);
+  st.btn.disabled = false;
+  st.btn.style.filter = '';
+  if(st.span) st.span.textContent = st.origText;
+  if(ok){
+    st.btn.style.background = 'linear-gradient(135deg, #059669 0%, #10b981 100%)';
+    st.btn.style.boxShadow = '0 10px 30px -5px rgba(16, 185, 129, 0.5)';
+    setTimeout(() => {
+      if(!turboPending){ st.btn.style.background = ''; st.btn.style.boxShadow = ''; }
+    }, 2500);
+    toast('⚡ تم تفعيل وضع الألعاب الخارق: ' + msg);
+  } else {
+    toast(msg || 'تعذر تأكيد اكتمال التوربو.', true);
+  }
 }
 
 
@@ -4291,7 +4739,10 @@ function triggerAiManualAction(actionName){
   const stateTxt = $('#aiActiveStateTxt');
   if(stateTxt) {
     stateTxt.textContent = actionName;
-    stateTxt.className = 'ai-state-val ' + actionInfo.cls;
+    // FIXES-UI (F-05): keep .cw-active-badge and append a state modifier,
+    // instead of replacing the class with the undefined `.ai-state-val`
+    // (which stripped all badge styling until the page re-rendered).
+    stateTxt.className = 'cw-active-badge ai-state-' + actionInfo.cls;
   }
   const stateSummary = $('#aiActiveStateSummary');
   if(stateSummary) {
@@ -4328,52 +4779,98 @@ function filterAiFeed(filterKey, btnEl){
   renderAiDecisionFeed(clearwinAiDecisions, filterKey);
 }
 
+// FIXES-UI (F-12/SEC F-03): decision feed is now
+//  (a) fully escaped — chosen/optimal/metrics/rationale come from a model-
+//      written log/JSON file and were interpolated raw into innerHTML (DOM XSS);
+//  (b) incremental — a data signature (filter + top row + length) skips the
+//      rebuild when nothing changed, and a single new row is prepended instead
+//      of re-rendering all 35 rows;
+//  (c) renderPage() resets _feedSig so a dashboard re-mount always repaints.
+// NOTE: _feedSig/_feedPrevTopStep are declared near the top state block so
+// renderPage() (invoked at startup) never hits their temporal dead zone.
+
+function buildDecisionRow(r){
+  let actionCls = 'steady';
+  const ch = r.chosen || '';
+  if(ch.includes('TRIM') || ch.includes('RAM')) actionCls = 'trim';
+  else if(ch.includes('THROTTLE')) actionCls = 'throttle';
+  else if(ch.includes('BUS') || ch.includes('POWER')) actionCls = 'bus';
+
+  const rw = escapeHtml(String(r.reward || '').replace('`',''));
+  const isPos = !rw.startsWith('-');
+  const rwCls = isPos ? 'positive' : 'negative';
+
+  const stepClean = escapeHtml(String(r.step || '').replace('`',''));
+  const rawTime = String(r.timestamp || '').replace('`','');
+  const timeClean = escapeHtml(rawTime.substring(11, 19) || rawTime);
+
+  return `<tr>
+    <td><span class="ai-step-pill">${stepClean}</span></td>
+    <td class="ai-time-cell">${timeClean}</td>
+    <td><span class="ai-action-badge ${actionCls}">${escapeHtml(r.chosen)}</span></td>
+    <td><span style="font-family:Consolas,monospace;font-size:10px;color:var(--muted)">${escapeHtml(r.optimal)}</span></td>
+    <td><span class="ai-reward-pill ${rwCls}">${rw}</span></td>
+    <td><span class="ai-metrics-snippet">${escapeHtml(r.metrics)}</span></td>
+    <td><div class="ai-rationale-text">${escapeHtml(r.rationale)}</div></td>
+  </tr>`;
+}
+
+function decisionRowMatchesFilter(r, filterKey){
+  if(filterKey === 'ram'){
+    return ((r.chosen||'') + (r.optimal||'') + (r.rationale||'')).toLowerCase().includes('ram') || ((r.chosen||'') + (r.optimal||'')).includes('TRIM');
+  }
+  if(filterKey === 'throttle'){
+    return ((r.chosen||'') + (r.optimal||'') + (r.rationale||'')).toLowerCase().includes('throttle');
+  }
+  if(filterKey === 'steady'){
+    return ((r.chosen||'') + (r.optimal||'')).includes('MAINTAIN_STEADY_STATE');
+  }
+  return true;
+}
+
 function renderAiDecisionFeed(rows, filterKey='all'){
   const tbody = $('#aiDecisionFeedTbody');
   if(!tbody) return;
-  if(!rows || !rows.length){
+  rows = rows || [];
+
+  const topStep = rows.length ? String(rows[0].step || '') + '|' + String(rows[0].timestamp || '') : 'empty';
+  const sig = filterKey + '::' + topStep + '::' + rows.length;
+
+  // Incremental path: exactly one new decision on top and it passes the filter
+  // → prepend a single row instead of rebuilding the whole table.
+  const prevTop = _feedPrevTopStep;
+  _feedPrevTopStep = topStep;
+  if(prevTop && prevTop !== 'empty' && sig !== _feedSig && tbody.childElementCount > 0 &&
+     rows.length && decisionRowMatchesFilter(rows[0], filterKey)){
+    const wrap = document.createElement('tbody');
+    wrap.innerHTML = buildDecisionRow(rows[0]);
+    const tr = wrap.firstElementChild;
+    if(tr){
+      tr.style.animation = 'highlightRow 1.2s ease-out';
+      tbody.prepend(tr);
+      while(tbody.childElementCount > 35) tbody.removeChild(tbody.lastElementChild);
+      _feedSig = sig;
+      return;
+    }
+  }
+
+  // Unchanged content → skip the full rebuild entirely.
+  if(sig === _feedSig && tbody.childElementCount > 0) return;
+  _feedSig = sig;
+
+  if(!rows.length){
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted)">لا توجد قرارات مسجلة حالياً في السجل المباشر.</td></tr>';
     return;
   }
 
-  let filtered = rows;
-  if(filterKey === 'ram'){
-    filtered = rows.filter(r => (r.chosen + r.optimal + r.rationale).toLowerCase().includes('ram') || (r.chosen + r.optimal).includes('TRIM'));
-  } else if(filterKey === 'throttle'){
-    filtered = rows.filter(r => (r.chosen + r.optimal + r.rationale).toLowerCase().includes('throttle'));
-  } else if(filterKey === 'steady'){
-    filtered = rows.filter(r => (r.chosen + r.optimal).includes('MAINTAIN_STEADY_STATE'));
-  }
+  const filtered = rows.filter(r => decisionRowMatchesFilter(r, filterKey));
 
   if(!filtered.length){
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted)">لا توجد قرارات تطابق الفلتر المحدد.</td></tr>';
     return;
   }
 
-  tbody.innerHTML = filtered.map(r => {
-    let actionCls = 'steady';
-    const ch = r.chosen || '';
-    if(ch.includes('TRIM') || ch.includes('RAM')) actionCls = 'trim';
-    else if(ch.includes('THROTTLE')) actionCls = 'throttle';
-    else if(ch.includes('BUS') || ch.includes('POWER')) actionCls = 'bus';
-
-    const rw = String(r.reward || '').replace('`','');
-    const isPos = !rw.startsWith('-');
-    const rwCls = isPos ? 'positive' : 'negative';
-
-    const stepClean = String(r.step || '').replace('`','');
-    const timeClean = String(r.timestamp || '').replace('`','').substring(11, 19) || r.timestamp;
-
-    return `<tr>
-      <td><span class="ai-step-pill">${stepClean}</span></td>
-      <td class="ai-time-cell">${timeClean}</td>
-      <td><span class="ai-action-badge ${actionCls}">${r.chosen}</span></td>
-      <td><span style="font-family:Consolas,monospace;font-size:10px;color:var(--muted)">${r.optimal}</span></td>
-      <td><span class="ai-reward-pill ${rwCls}">${rw}</span></td>
-      <td><span class="ai-metrics-snippet">${r.metrics}</span></td>
-      <td><div class="ai-rationale-text">${r.rationale}</div></td>
-    </tr>`;
-  }).join('');
+  tbody.innerHTML = filtered.map(buildDecisionRow).join('');
 }
 
 function renderWeightsMatrix(wData){
@@ -4464,62 +4961,125 @@ function updateAiCommandCenter(){
 }
 
 // Asynchronous real-time telemetry fetcher
-async function refreshAiTelemetry(showToast=false){
-  try {
-    const ts = Date.now();
-    const wResp = await fetch('clearwin_ai_weights.json?t=' + ts);
-    if(wResp.ok){
-      const wJson = await wResp.json();
-      if(wJson && wJson.total_training_iterations){
-        clearwinAiWeights = wJson;
-      }
-    }
-  } catch(e){}
+// ==========================================================================
+// FIXES-UI (F-01/F-02 P0): three honest-degradation rules replace the old
+// blind 6s polling loop:
+//  1. Decisions come from the 13KB rolling feed `clearwin_ai_recent_feed.json`
+//     (written by clearwin_ai_trainer.py). The 483KB markdown log is only a
+//     FALLBACK, retried at most once per 60s instead of every 6s.
+//  2. A source that misses twice in a row is marked stopped — no endless 404.
+//  3. When the governor status file is unavailable the strip degrades honestly
+//     ("غير متصل") instead of showing permanently fake live values.
+// ==========================================================================
+const _telemetry = {
+  weightsMisses: 0, weightsStopped: false,
+  feedMisses: 0, feedStopped: false,
+  mdFallbackAt: 0,
+  govMisses: 0, govStopped: false
+};
+const MD_FALLBACK_INTERVAL_MS = 60000;
 
+async function fetchJsonQuiet(url){
   try {
-    const ts = Date.now();
-    const lResp = await fetch('clearwin_ai_training_log.md?t=' + ts);
-    if(lResp.ok){
-      const lText = await lResp.text();
-      const lines = lText.split('\n');
-      const parsed = [];
-      for(let i = lines.length - 1; i >= 0; i--){
-        const line = lines[i].trim();
-        if(line.startsWith('| #')){
-          const parts = line.split('|').map(p=>p.trim()).filter(Boolean);
-          if(parts.length >= 6){
-            parsed.push({
-              step: parts[0],
-              timestamp: parts[1],
-              chosen: parts[2].replace(/`/g, ''),
-              optimal: parts[3].replace(/`/g, ''),
-              reward: parts[4].replace(/`/g, ''),
-              metrics: parts.slice(5, parts.length - 1).join(' | '),
-              rationale: parts[parts.length - 1]
-            });
-          }
-          if(parsed.length >= 35) break;
+    const resp = await fetch(url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' });
+    if(!resp.ok) return null;
+    return await resp.json();
+  } catch(e){ return null; }
+}
+
+// Legacy fallback: parse the tail of the big markdown log (throttled caller).
+async function loadDecisionsFromMarkdown(){
+  try {
+    const lResp = await fetch('clearwin_ai_training_log.md?t=' + Date.now(), { cache: 'no-store' });
+    if(!lResp.ok) return;
+    const lText = await lResp.text();
+    const lines = lText.split('\n');
+    const parsed = [];
+    for(let i = lines.length - 1; i >= 0; i--){
+      const line = lines[i].trim();
+      if(line.startsWith('| #')){
+        const parts = line.split('|').map(p=>p.trim()).filter(Boolean);
+        if(parts.length >= 6){
+          parsed.push({
+            step: parts[0],
+            timestamp: parts[1],
+            chosen: parts[2].replace(/`/g, ''),
+            optimal: parts[3].replace(/`/g, ''),
+            reward: parts[4].replace(/`/g, ''),
+            metrics: parts.slice(5, parts.length - 1).join(' | '),
+            rationale: parts[parts.length - 1]
+          });
         }
+        if(parsed.length >= 35) break;
       }
-      if(parsed.length) clearwinAiDecisions = parsed;
     }
+    if(parsed.length) clearwinAiDecisions = parsed;
   } catch(e){}
+}
 
-  try {
-    const ts = Date.now();
-    const gResp = await fetch('clearwin_governor_status.json?t=' + ts);
-    if(gResp.ok){
-      const gJson = await gResp.json();
-      if(gJson){
-        window.clearwinGovernorStatus = gJson;
-        updateGovernorHud(gJson);
-      }
+function degradeGovernorHud(){
+  // Honest state: the strip shows placeholders (—) and the badge says the
+  // governor feed is not connected, instead of a fake "متصل/100% Safe".
+  const badge = $('#aiGovernorBadge');
+  if(badge){
+    badge.textContent = '⚡ Process Governor: غير متصل';
+    badge.style.background = 'rgba(148,163,184,0.12)';
+    badge.style.color = '#94a3b8';
+    badge.style.borderColor = 'rgba(148,163,184,0.3)';
+    badge.title = 'ملف حالة الـGovernor غير متوفر في مجلد WebUI — يتم عرض القيم من نبضات المحرك فقط.';
+  }
+}
+
+async function refreshAiTelemetry(showToast=false){
+  if(document.hidden) return; // no background polling while minimized/hidden
+
+  // 1. Policy weights (small JSON, lives in the WebUI folder)
+  if(!_telemetry.weightsStopped){
+    const wJson = await fetchJsonQuiet('clearwin_ai_weights.json');
+    if(wJson && wJson.total_training_iterations){
+      clearwinAiWeights = wJson;
+      _telemetry.weightsMisses = 0;
+    } else if(++_telemetry.weightsMisses >= 3){
+      _telemetry.weightsStopped = true; // keep the embedded snapshot, stop retrying
     }
-  } catch(e){}
+  }
+
+  // 2. Decision feed: rolling JSON first, throttled markdown fallback
+  if(!_telemetry.feedStopped){
+    const feed = await fetchJsonQuiet('clearwin_ai_recent_feed.json');
+    if(Array.isArray(feed) && feed.length){
+      clearwinAiDecisions = feed.slice(0, 35);
+      _telemetry.feedMisses = 0;
+    } else if(++_telemetry.feedMisses >= 2){
+      _telemetry.feedStopped = true; // file not deployed in this build: stop 404 loop
+    }
+  }
+  // Markdown fallback: at most once per minute regardless of feed state.
+  if((Date.now() - _telemetry.mdFallbackAt) > MD_FALLBACK_INTERVAL_MS){
+    _telemetry.mdFallbackAt = Date.now();
+    await loadDecisionsFromMarkdown();
+  }
+
+  // 3. Governor status — existence-aware; degrade honestly after 2 misses
+  if(!_telemetry.govStopped){
+    const gJson = await fetchJsonQuiet('clearwin_governor_status.json');
+    if(gJson){
+      window.clearwinGovernorStatus = gJson;
+      updateGovernorHud(gJson);
+      _telemetry.govMisses = 0;
+    } else if(++_telemetry.govMisses >= 2){
+      _telemetry.govStopped = true;
+      degradeGovernorHud();
+    }
+  }
 
   updateAiCommandCenter();
   if(showToast){
-    toast('تمت مزامنة سجل وأوزان الذكاء الاصطناعي بنجاح (الخطوة #' + (clearwinAiWeights.total_training_iterations || '') + ')');
+    if(_telemetry.feedStopped || _telemetry.govStopped){
+      toast('تمت المزامنة مع اللقطة المضمنة — بعض مصادر التليمتري الحية غير متوفرة في هذا المسار.', true);
+    } else {
+      toast('تمت مزامنة سجل وأوزان الذكاء الاصطناعي بنجاح (الخطوة #' + (clearwinAiWeights.total_training_iterations || '') + ')');
+    }
   }
 }
 
