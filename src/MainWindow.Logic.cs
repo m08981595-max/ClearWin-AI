@@ -172,9 +172,9 @@ namespace ClearWin
                 if (_procAutoRefreshActive && _mainTickCounter % 2 == 0) { try { LoadProcesses(); } catch (Exception ex11) { CWLog.Error("OnTick.LoadProcesses", ex11); } }
                 // Auto-priority is handled only after OnGameWatch confirms the foreground process is a game.
                 // Scheduler check (every 15 ticks â‰ˆ30s, was _schedulerTimer)
-                if (_autoScheduler && _agent != null && _agent.Mode != AgentMode.Off && _agent.CurrentState != null && !_agent.CurrentState.IsGame && _mainTickCounter % 15 == 0) { try { MEMORYSTATUSEX memSch = new MEMORYSTATUSEX(); memSch.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); if (GlobalMemoryStatusEx(ref memSch)) { double totalSch = memSch.ullTotalPhys / 1048576.0; double freeSch = memSch.ullAvailPhys / 1048576.0; double usedPctSch = ((totalSch - freeSch) / totalSch) * 100.0; if (usedPctSch > 85) OptimizeRAM(); } } catch (Exception ex14) { CWLog.Error("MainWindow.Logic", ex14); } }
+                if (_autoScheduler && _agent != null && _agent.Mode != AgentMode.Off && _agent.CurrentState != null && !_agent.CurrentState.IsGame && _mainTickCounter % 15 == 0) { try { MEMORYSTATUSEX memSch = new MEMORYSTATUSEX(); memSch.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); if (GlobalMemoryStatusEx(ref memSch)) { double totalSch = memSch.ullTotalPhys / 1048576.0; double freeSch = memSch.ullAvailPhys / 1048576.0; double usedPctSch = ((totalSch - freeSch) / totalSch) * 100.0; if (usedPctSch > 85) { System.Threading.Tasks.Task.Run(() => { try { OptimizeRAM(); } catch (Exception exAutoRam) { CWLog.Error("MainWindow.Logic.AutoRam", exAutoRam); } }); } } } catch (Exception ex14) { CWLog.Error("MainWindow.Logic", ex14); } }
                 // Do not purge browser working sets while a game is active; postpone automatic cleans until desktop use resumes.
-                if (_autoRamClean && _agent != null && _agent.Mode != AgentMode.Off && _agent.CurrentState != null && !_agent.CurrentState.IsGame && _mainTickCounter % 300 == 0) { try { OptimizeRAM(); } catch (Exception ex15) { CWLog.Error("OnTick.OptimizeRAM", ex15); } }
+                if (_autoRamClean && _agent != null && _agent.Mode != AgentMode.Off && _agent.CurrentState != null && !_agent.CurrentState.IsGame && _mainTickCounter % 300 == 0) { System.Threading.Tasks.Task.Run(() => { try { OptimizeRAM(); } catch (Exception ex15) { CWLog.Error("OnTick.OptimizeRAM", ex15); } }); }
                 // Auto-pilot (every 15 ticks â‰ˆ30s, reduced from every 6s to avoid thrashing)
                 // Auto-pilot state is unified with OnGameWatch (single Game Mode owner with hysteresis).
                 if ((!_autoPilot || _agent == null || _agent.Mode == AgentMode.Off) && _autoPilotActive)
@@ -1842,7 +1842,9 @@ namespace ClearWin
                 try { using (Process.Start(new ProcessStartInfo { FileName = "powercfg.exe", Arguments = "/setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", UseShellExecute = true, Verb = "runas" })) { } } catch (Exception ex91) { CWLog.Error("MainWindow.Logic", ex91); }
                 // Game Mode does not change CPU core-parking settings. Keep
                 // explicit core unparking available only via its dedicated action.
-                try { uint cur; int hr = NtSetTimerResolution(5000, true, out cur); _timerResActive = (hr == 0); } catch (Exception ex93) { CWLog.Error("MainWindow.Logic", ex93); }
+                // STABILITY-FIX (F1): owned 0.5ms request via TimerResolutionManager
+                // (was a direct NtSetTimerResolution + non-volatile bool write).
+                try { TimerResolutionManager.Acquire("MainWindow.GameMode", 5000); } catch (Exception ex93) { CWLog.Error("MainWindow.Logic", ex93); }
                 // Deliberately do not stop Windows services or blanket-change process priorities.
                 // The optional AutoPriority path only boosts a verified foreground game and records its prior value.
                 UpdateGameModeStatusUI();
@@ -2217,7 +2219,9 @@ namespace ClearWin
                     try
                     {
                         try { SmartAgent.ActivateHighestPerformancePowerPlan(); } catch (Exception ex103) { CWLog.Error("MainWindow.Logic", ex103); }
-                        try { uint cur; int hr = NtSetTimerResolution(5000, true, out cur); _timerResActive = (hr == 0); } catch (Exception ex105) { CWLog.Error("MainWindow.Logic", ex105); }
+                        // STABILITY-FIX (F1/F20): owned request via TimerResolutionManager
+                        // (was a direct NtSetTimerResolution + cross-thread bool write).
+                        try { TimerResolutionManager.Acquire("MainWindow.GameMode", 5000); } catch (Exception ex105) { CWLog.Error("MainWindow.Logic", ex105); }
                     }
                     catch (Exception ex108) { CWLog.Error("MainWindow.Logic", ex108); }
                 });
@@ -2419,10 +2423,14 @@ namespace ClearWin
                 {
                     try
                     {
-                        uint cur;
-                        // Preserve an existing timer-resolution request; otherwise release the 0.5ms request we added.
-                        if (_gameModePrevTimerResActive) _timerResActive = true;
-                        else { NtSetTimerResolution(5000, false, out cur); _timerResActive = false; }
+                        // STABILITY-FIX (F1): always release Game Mode's OWN owned
+                        // request; the manager automatically keeps the best remaining
+                        // owner's request (or reverts to the Windows default when none
+                        // is left). The legacy baseline-flag branch could leak the
+                        // 0.5ms request forever when another owner was active at
+                        // capture time.
+                        TimerResolutionManager.Release("MainWindow.GameMode");
+                        if (_gameModePrevTimerResActive) CWLog.Info("MainWindow.Logic", "Game Mode exit: a prior timer request was active; manager preserved the remaining owners.");
                     } catch (Exception ex116) { restored = false; CWLog.Error("MainWindow.Logic", ex116); }
                     _gameModePrevTimerResActive = false;
                 }
@@ -2698,24 +2706,24 @@ namespace ClearWin
 
         private void ToggleTimerResolution()
         {
+            // STABILITY-FIX (F1): the toggle now acquires/releases an OWNED request
+            // on TimerResolutionManager instead of flipping a shared non-volatile
+            // bool and calling NtSetTimerResolution directly. Other owners' requests
+            // (agent adaptive mode, game mode, micro-opts) are respected: releasing
+            // this owner's request only reverts the system timer when no other owner
+            // remains active.
             try
             {
-                _timerResActive = !_timerResActive;
-                uint current;
-                if (_timerResActive)
+                if (!TimerResolutionManager.IsOwnerActive("MainWindow.Toggle"))
                 {
-                    int hr = NtSetTimerResolution(5000, true, out current);
-                    if (hr == 0)
-                        MessageBox.Show(string.Format("✓ تم خفض زمن استجابة النظام بنجاح!\nالزمن الحالي: {0:F1}ms (أسرع استجابة استجابة لحركة الماوس وأزرار اللعب).", (double)current / 10000.0), "معزز الألعاب");
+                    if (TimerResolutionManager.Acquire("MainWindow.Toggle", 5000))
+                        MessageBox.Show(string.Format("✓ تم خفض زمن استجابة النظام بنجاح!\nالزمن الحالي: {0:F1}ms (أسرع استجابة استجابة لحركة الماوس وأزرار اللعب).", (double)TimerResolutionManager.AppliedResolution / 10000.0), "معزز الألعاب");
                     else
-                    {
-                        _timerResActive = false;
                         MessageBox.Show("فشل خفض زمن استجابة النظام.", "معزز الألعاب");
-                    }
                 }
                 else
                 {
-                    NtSetTimerResolution(5000, false, out current);
+                    TimerResolutionManager.Release("MainWindow.Toggle");
                     MessageBox.Show("تمت استعادة طلب ClearWin لزمن المؤقّت.", "معزز الألعاب");
                 }
             }

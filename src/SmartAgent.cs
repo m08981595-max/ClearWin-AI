@@ -209,6 +209,14 @@ namespace ClearWin
         private readonly object _stateLock = new object();
         private readonly object _journalLock = new object();
         private readonly object _decisionLock = new object();
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F4): separates execution serialization
+        // from decision-table protection. _decisionLock now guards only short
+        // table reads/writes (Stats, DecisionHistory, outcome batches); the heavy
+        // OS execution inside ExecuteDecisionCore (powercfg WaitForExit up to ~16s)
+        // runs under _executionLock so UI reads are never blocked for seconds.
+        // Lock order rule: _executionLock (outer) -> _decisionLock (inner, short).
+        // Never acquire _executionLock while holding _decisionLock.
+        private readonly object _executionLock = new object();
         private readonly object _listLock = new object(); // ChatGPT: thread-safe public properties
         private List<PersistentRule> _persistentRules = new List<PersistentRule>();
         // Moving average smoothing (ChatGPT recommended)
@@ -299,9 +307,16 @@ namespace ClearWin
         private const double HYSTERESIS_SECONDS = 3.0;
         // Epsilon floor - prevent premature convergence
         private const double EPSILON_FLOOR = 0.02;
-        // Reference Counting for Timer Resolution
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F1): timer resolution ownership is now
+        // centralized in TimerResolutionManager (ref-counted, thread-safe). These
+        // legacy fields are kept ONLY so SmartAgent.ToolTraining.cs (owned by a
+        // different agent, out of this fix's write scope) still compiles; all
+        // in-scope call sites route through TimerResolutionManager.Acquire/Release.
+        // Do not use them in new code.
+#pragma warning disable 0414, 0169
         private int _timerResRefCount = 0;
         private readonly object _timerResLock = new object();
+#pragma warning restore 0414, 0169
         // Async Save Queue - prevent concurrent file writes
         private readonly object _saveLock = new object();
         private DateTime _lastSaveTime = DateTime.Now;
@@ -647,6 +662,17 @@ namespace ClearWin
         private int _enterpriseTick = 0;
         private int _graphTick = 0;
         private DateTime _lastBootCheckTime = DateTime.MinValue;
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F3): the boot-time WMI query and the
+        // foreground process MainModule read used to run synchronously inside
+        // CollectSystemState while holding _stateLock, so a sick WMI service could
+        // freeze the UI thread (it reads CurrentState every 500ms on the same
+        // lock). The boot query now runs on a background task (same pattern as
+        // battery/disk/network), and the foreground path is cached per PID.
+        private int _bootQueryRunning = 0;
+        private int _fgPathCachePid = -1;
+        private string _fgPathCachePath = "";
+        private DateTime _fgPathCacheTime = DateTime.MinValue;
+        private const double FG_PATH_CACHE_SECONDS = 2.0;
         // === Feature 5: Error Logging ===
         private List<string> _optimizationLog = new List<string>();
         private const int MAX_OPT_LOG = 200;
@@ -1341,8 +1367,10 @@ namespace ClearWin
             _mode = AgentMode.Off;
             try
             {
-                uint current;
-                NtSetTimerResolution(TIMER_RESOLUTION_DEFAULT, false, out current);
+                // STABILITY-FIX (F1): revert through the centralized manager so the
+                // system-wide timer request is released regardless of which owners
+                // (MainWindow boot/game-mode, agent actions, micro-opts) are active.
+                TimerResolutionManager.ReleaseAll();
             } catch (Exception ex2) { CWLog.Error("SmartAgent", ex2); }
             // Rollback: restore power plan to Balanced
             try
@@ -1426,6 +1454,25 @@ namespace ClearWin
             return status;
         }
 
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F5): isolates one failing subsystem so
+        // its exception cannot skip the rest of the tick - most importantly
+        // ProcessDeferredWork and CheckAutoRollbackTimer, which must always run
+        // or degradations stay unreverted forever.
+        private void RunSafe(string name, Action action)
+        {
+            try { action(); }
+            catch (Exception ex) { LogError("Tick." + name, ex); }
+        }
+
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F6): arms the kill switch WITHOUT
+        // running the full EmergencyStopAllOptimizations rollback. MainWindow
+        // calls this first on window close so any in-flight/queued agent Tick
+        // bails out before the ordered revert paths run.
+        public void ArmKillSwitch()
+        {
+            _killSwitchActive = true;
+        }
+
         public void Tick()
         {
             if (_killSwitchActive) return;
@@ -1455,7 +1502,8 @@ namespace ClearWin
                         AddLog("WARN", "SafeMode", "AI disabled - " + _safeModeFailureCount + " failures. Monitoring only.");
                         return;
                     }
-                    if (!_selfTestPassed) RunSelfTest();
+                    // STABILITY-FIX (F5): subsystem groups isolated with RunSafe.
+                    RunSafe("SelfTest", () => { if (!_selfTestPassed) RunSelfTest(); });
                     lock (_stateLock)
                     {
                         _prevState = _currentState.Clone();
@@ -1466,10 +1514,13 @@ namespace ClearWin
                         try { Events.Publish(new StateObservedEvent(_currentState.Clone())); }
                         catch (Exception ex) { LogError("RuleEngineObserve", ex); }
                     }
-                    UpdateIdleDetection();
-                    LearnUsagePattern(_currentState.ActiveProcess);
-                    DetectGameExit();
-                    CheckPostGameStabilization();
+                    RunSafe("IdleDetection", () =>
+                    {
+                        UpdateIdleDetection();
+                        LearnUsagePattern(_currentState.ActiveProcess);
+                        DetectGameExit();
+                        CheckPostGameStabilization();
+                    });
                     if (_firstCollect)
                     {
                         _smoothCpu = _currentState.CpuUsage;
@@ -1511,162 +1562,222 @@ namespace ClearWin
                     }
                     // === Startup: seed prior knowledge immediately (not after 30 ticks) so
                     // ML ensembles and the seeded Q-table guide decisions from the first second.
-                    if (!_simulationMode && !_priorInitialized) InitializeWithPriorKnowledge();
-                    TickOutcomeEvaluation();
-                    UpdateAppMode();
+                    // STABILITY-FIX (F5): each subsystem group runs isolated.
+                    RunSafe("PriorKnowledge", () =>
+                    {
+                        if (!_simulationMode && !_priorInitialized) InitializeWithPriorKnowledge();
+                        TickOutcomeEvaluation();
+                        UpdateAppMode();
+                    });
                     // === UI Frame Pacing / Smoothness (ATLASX-inspired, ~30s cadence) ===
-                    _fpTick++;
-                    if (_fpTick >= FP_INTERVAL_TICKS)
+                    RunSafe("FramePacing", () =>
                     {
-                        _fpTick = 0;
-                        ApplyFramePacing();
-                    }
+                        _fpTick++;
+                        if (_fpTick >= FP_INTERVAL_TICKS)
+                        {
+                            _fpTick = 0;
+                            ApplyFramePacing();
+                        }
+                    });
                     // === Network / Low-Latency Tuning (Frieren-inspired, ~60s cadence) ===
-                    _ntTick++;
-                    if (_ntTick >= NT_INTERVAL_TICKS)
+                    RunSafe("NetworkTuning", () =>
                     {
-                        _ntTick = 0;
-                        ApplyNetworkTuning();
-                    }
-                    double cpuScore = Math.Max(0, 100 - _smoothCpu);
-                    double ramScore = Math.Max(0, 100 - _smoothRam);
-                    double tempScore = Math.Max(0, 100 - (_smoothTemp - 40) * 1.5);
-                    double gpuScore = Math.Max(0, 100 - _smoothGpu);
-                    double fpsScore = _currentState.FpsStability;
-                    double avg = cpuScore * 0.2 + ramScore * 0.2 + tempScore * 0.25 + gpuScore * 0.15 + fpsScore * 0.2;
-                    double worst = Math.Min(cpuScore, Math.Min(ramScore, Math.Min(tempScore, Math.Min(gpuScore, fpsScore))));
-                    SystemHealthScore = Math.Max(0, Math.Min(100, avg * 0.7 + worst * 0.3));
-                    if (_smoothTemp > 95) SystemHealthScore = Math.Min(SystemHealthScore, 20);
-                    else if (_smoothTemp > 88) SystemHealthScore = Math.Min(SystemHealthScore, 40);
-                    if (_smoothRam > 95) SystemHealthScore = Math.Min(SystemHealthScore, 25);
-                    if (_smoothCpu > 98) SystemHealthScore = Math.Min(SystemHealthScore, 30);
-                    double healthDelta = SystemHealthScore - _prevHealthScore;
-                    if (healthDelta > 3) HealthTrend = "UP";
-                    else if (healthDelta < -3) HealthTrend = "DOWN";
-                    else HealthTrend = "STABLE";
-                    _prevHealthScore = SystemHealthScore;
-                    _selfCheckTick++;
-                    if (_selfCheckTick >= 60)
+                        _ntTick++;
+                        if (_ntTick >= NT_INTERVAL_TICKS)
+                        {
+                            _ntTick = 0;
+                            ApplyNetworkTuning();
+                        }
+                    });
+                    RunSafe("HealthScore", () =>
                     {
-                        _selfCheckTick = 0;
-                        SelfHealthCheck();
-                    }
-                    // === Feature 1: Thermal Protection ===
-                    IsThermalSafe();
-                    // === Feature 3: Resource Limits ===
-                    IsWithinResourceLimits();
+                        double cpuScore = Math.Max(0, 100 - _smoothCpu);
+                        double ramScore = Math.Max(0, 100 - _smoothRam);
+                        double tempScore = Math.Max(0, 100 - (_smoothTemp - 40) * 1.5);
+                        double gpuScore = Math.Max(0, 100 - _smoothGpu);
+                        double fpsScore = _currentState.FpsStability;
+                        double avg = cpuScore * 0.2 + ramScore * 0.2 + tempScore * 0.25 + gpuScore * 0.15 + fpsScore * 0.2;
+                        double worst = Math.Min(cpuScore, Math.Min(ramScore, Math.Min(tempScore, Math.Min(gpuScore, fpsScore))));
+                        SystemHealthScore = Math.Max(0, Math.Min(100, avg * 0.7 + worst * 0.3));
+                        if (_smoothTemp > 95) SystemHealthScore = Math.Min(SystemHealthScore, 20);
+                        else if (_smoothTemp > 88) SystemHealthScore = Math.Min(SystemHealthScore, 40);
+                        if (_smoothRam > 95) SystemHealthScore = Math.Min(SystemHealthScore, 25);
+                        if (_smoothCpu > 98) SystemHealthScore = Math.Min(SystemHealthScore, 30);
+                        double healthDelta = SystemHealthScore - _prevHealthScore;
+                        if (healthDelta > 3) HealthTrend = "UP";
+                        else if (healthDelta < -3) HealthTrend = "DOWN";
+                        else HealthTrend = "STABLE";
+                        _prevHealthScore = SystemHealthScore;
+                    });
+                    RunSafe("SelfHealth", () =>
+                    {
+                        _selfCheckTick++;
+                        if (_selfCheckTick >= 60)
+                        {
+                            _selfCheckTick = 0;
+                            SelfHealthCheck();
+                        }
+                    });
+                    // === Feature 1: Thermal Protection / Feature 3: Resource Limits /
                     // === Feature 4: New Process Detection (every 10 ticks) ===
-                    _processDetectTick++;
-                    if (_processDetectTick >= 10)
+                    RunSafe("ThermalAndLimits", () =>
                     {
-                        _processDetectTick = 0;
-                        DetectNewProcesses();
-                    }
+                        IsThermalSafe();
+                        IsWithinResourceLimits();
+                        _processDetectTick++;
+                        if (_processDetectTick >= 10)
+                        {
+                            _processDetectTick = 0;
+                            DetectNewProcesses();
+                        }
+                    });
                     // === AI Intelligence Subsystems ===
-                    ProfileDevice();
-                    DetectWorkload();
-                    UpdateProcessImpact();
-                    UpdatePredictiveAnalytics();
-                    GenerateSuggestions();
-                    SelfTune();
-                    ComputeHealthScores();
-                    ApplyAdaptiveWorkload();
+                    RunSafe("IntelligenceSubsystems", () =>
+                    {
+                        ProfileDevice();
+                        DetectWorkload();
+                        UpdateProcessImpact();
+                        UpdatePredictiveAnalytics();
+                        GenerateSuggestions();
+                        SelfTune();
+                        ComputeHealthScores();
+                        ApplyAdaptiveWorkload();
+                    });
                     // === AI Advanced Subsystems (every 3 ticks) ===
-                    _heavySubsystemTick++;
-                    if (_heavySubsystemTick >= 3)
+                    RunSafe("AdvancedSubsystems", () =>
                     {
-                        _heavySubsystemTick = 0;
-                        RunAutopilotCycle();
-                        CheckScheduledTasks();
-                        CheckAutoRecovery();
-                        UpdateGameLearning();
-                        ExecutePlugins();
-                        RecordPerformanceSnapshot();
-                        RunSelfDiagnostics();
-                        OptimizePower();
-                        GenerateRecommendations();
-                        AnalyzeRootCauses();
-                        CheckDrivers();
-                    }
+                        _heavySubsystemTick++;
+                        if (_heavySubsystemTick >= 3)
+                        {
+                            _heavySubsystemTick = 0;
+                            RunAutopilotCycle();
+                            CheckScheduledTasks();
+                            CheckAutoRecovery();
+                            UpdateGameLearning();
+                            ExecutePlugins();
+                            RecordPerformanceSnapshot();
+                            RunSelfDiagnostics();
+                            OptimizePower();
+                            GenerateRecommendations();
+                            AnalyzeRootCauses();
+                            CheckDrivers();
+                        }
+                    });
                     // === Elite AI Subsystems ===
-                    RunAgentCycle();
-                    CollectDNASample();
-                    DetectSeason();
-                    UpdateGoalMetrics();
-                    UpdateBoosters();
-                    RunContinuousOptimization();
-                    GenerateForecast();
-                    RunSimulationCheck();
-                    UpdateKnowledgeBase();
-                    DecayRLValues();
+                    RunSafe("EliteSubsystems", () =>
+                    {
+                        RunAgentCycle();
+                        CollectDNASample();
+                        DetectSeason();
+                        UpdateGoalMetrics();
+                        UpdateBoosters();
+                        RunContinuousOptimization();
+                        GenerateForecast();
+                        RunSimulationCheck();
+                        UpdateKnowledgeBase();
+                        DecayRLValues();
+                    });
                     // === Real RL2: outcome sampling, prior pretraining, maintenance ===
-                    _learningMaintTick++;
-                    if (_learningMaintTick >= 30)
+                    RunSafe("RL2Maintenance", () =>
                     {
-                        _learningMaintTick = 0;
-                        RunLearningMaintenance();
-                    }
+                        _learningMaintTick++;
+                        if (_learningMaintTick >= 30)
+                        {
+                            _learningMaintTick = 0;
+                            RunLearningMaintenance();
+                        }
+                    });
                     // === Level 4: Research Grade AI (every 5 ticks) ===
-                    _researchTick++;
-                    if (_researchTick >= 5)
+                    RunSafe("ResearchSubsystems", () =>
                     {
-                        _researchTick = 0;
-                        RunCausalAnalysis();
-                        UpdateWorldModel();
-                        RunAIPlanning();
-                        RunLongTermMaintenance();
-                        RunArchitectureUpdate();
-                        UpdateSelfProfile();
-                        RunCalibrationUpdate();
-                    }
+                        _researchTick++;
+                        if (_researchTick >= 5)
+                        {
+                            _researchTick = 0;
+                            RunCausalAnalysis();
+                            UpdateWorldModel();
+                            RunAIPlanning();
+                            RunLongTermMaintenance();
+                            RunArchitectureUpdate();
+                            UpdateSelfProfile();
+                            RunCalibrationUpdate();
+                        }
+                    });
                     // === Level 5: Autonomous Manager (every 10 ticks) ===
-                    _enterpriseTick++;
-                    if (_enterpriseTick >= 10)
+                    RunSafe("EnterpriseSubsystems", () =>
                     {
-                        _enterpriseTick = 0;
-                        RunAutonomousManagement();
-                        UpdateKPIs();
-                        GeneratePerformanceReport();
-                    }
+                        _enterpriseTick++;
+                        if (_enterpriseTick >= 10)
+                        {
+                            _enterpriseTick = 0;
+                            RunAutonomousManagement();
+                            UpdateKPIs();
+                            GeneratePerformanceReport();
+                        }
+                    });
                     // === Level 7: Optimization Graph (every 15 ticks) ===
-                    _graphTick++;
-                    if (_graphTick >= 15)
+                    RunSafe("GraphSubsystems", () =>
                     {
-                        _graphTick = 0;
-                        UpdateOptimizationGraph();
-                    }
+                        _graphTick++;
+                        if (_graphTick >= 15)
+                        {
+                            _graphTick = 0;
+                            UpdateOptimizationGraph();
+                        }
+                    });
                     // === Level 8: Tool Training System ===
-                    RunToolTrainingCycle();
+                    RunSafe("ToolTraining", () => RunToolTrainingCycle());
                     // === Advanced Intelligence: User Profile, Prediction, Anomaly, ML ===
-                    UpdateUserProfile();
-                    UpdatePredictiveOptimization();
-                    RunAdvancedAnomalyDetection();
                     // === Advanced Features: Dynamic Thresholds, Temperature Learning, Cost-Benefit ===
-                    UpdateAdvancedFeatures();
+                    RunSafe("AdvancedIntelligence", () =>
+                    {
+                        UpdateUserProfile();
+                        UpdatePredictiveOptimization();
+                        RunAdvancedAnomalyDetection();
+                        UpdateAdvancedFeatures();
+                    });
                     // === Feature 10: Save pre-optimization state ===
-                    SavePreOptState("tick");
-                    lock (_decisionLock)
+                    RunSafe("SavePreOptState", () => SavePreOptState("tick"));
+                    // STABILITY-FIX (F4): execution serialized under _executionLock
+                    // (not _decisionLock) so UI reads of Stats/DecisionHistory are
+                    // never blocked by up-to-16s OS execution inside the decision.
+                    RunSafe("Decide", () =>
                     {
-                        AnalyzeAndDecide();
-                    }
-                    // === Process deferred heavy work (post-decision) ===
-                    ProcessDeferredWork();
-                    // === Feature 10: Calculate speedometer delta ===
-                    CalculateSpeedometerDelta("tick");
-                    // Throttle the per-tick speedometer log (was 2 entries/sec,
-                    // churning the whole 200-entry opt-log every ~100s).
-                    if (_tickCount % 10 == 0) AddLogOpt("SPEEDOMETER", _lastOptimizationResult);
-                    // === Auto Rollback: check for post-optimization degradation ===
-                    CheckAutoRollbackTimer();
-                    if (_tickCount % 5 == 0)
+                        lock (_executionLock)
+                        {
+                            AnalyzeAndDecide();
+                        }
+                    });
+                    // STABILITY-FIX (F5): the tick tail MUST always run even if a
+                    // subsystem above threw - ProcessDeferredWork drains the queue
+                    // and CheckAutoRollbackTimer is the only safety net that
+                    // reverts degradations. Each gets its own try/catch.
+                    try { ProcessDeferredWork(); }
+                    catch (Exception exDw) { LogError("Tick.DeferredWork", exDw); }
+                    try
                     {
-                        string app = _currentState.IsGame ? "[GAME] " + _currentState.ActiveProcess : _currentState.ActiveProcess ?? "--";
-                        string fpsStr = _frameDataReliable ? string.Format("FPS:{0:F0}", _currentState.Fps) : "FPS:--";
-                        string msg = string.Format("CPU:{0:F0}% RAM:{1:F0}% GPU:{2:F0}% T:{3:F0}C | App: {4} | {5} Stability:{6:F0}",
-                            _currentState.CpuUsage, _currentState.RamUsage, _currentState.GpuUsage, _currentState.CpuTemp, app, fpsStr, _currentState.FpsStability);
-                        AddLog("MONITOR", "Status", msg);
-                        CWLog.Info("Monitor", msg);
+                        // === Feature 10: Calculate speedometer delta ===
+                        CalculateSpeedometerDelta("tick");
+                        // Throttle the per-tick speedometer log (was 2 entries/sec,
+                        // churning the whole 200-entry opt-log every ~100s).
+                        if (_tickCount % 10 == 0) AddLogOpt("SPEEDOMETER", _lastOptimizationResult);
                     }
+                    catch (Exception exSp) { LogError("Tick.Speedometer", exSp); }
+                    try { CheckAutoRollbackTimer(); }
+                    catch (Exception exRb) { LogError("Tick.AutoRollback", exRb); }
+                    try
+                    {
+                        if (_tickCount % 5 == 0)
+                        {
+                            string app = _currentState.IsGame ? "[GAME] " + _currentState.ActiveProcess : _currentState.ActiveProcess ?? "--";
+                            string fpsStr = _frameDataReliable ? string.Format("FPS:{0:F0}", _currentState.Fps) : "FPS:--";
+                            string msg = string.Format("CPU:{0:F0}% RAM:{1:F0}% GPU:{2:F0}% T:{3:F0}C | App: {4} | {5} Stability:{6:F0}",
+                                _currentState.CpuUsage, _currentState.RamUsage, _currentState.GpuUsage, _currentState.CpuTemp, app, fpsStr, _currentState.FpsStability);
+                            AddLog("MONITOR", "Status", msg);
+                            CWLog.Info("Monitor", msg);
+                        }
+                    }
+                    catch (Exception exSt) { LogError("Tick.StatusLog", exSt); }
                 }
                 catch (Exception ex) { LogError("Tick", ex); CWLog.Error("Tick", ex); }
                 if (_tickCount % 30 == 0)
@@ -1895,8 +2006,26 @@ namespace ClearWin
                                 if (!SYSTEM_PROCESSES.Contains(pname))
                                 {
                                     _currentState.ActiveProcess = p.ProcessName;
-                                    try { _currentState.ActiveProcessPath = p.MainModule.FileName; }
-                                    catch { _currentState.ActiveProcessPath = ""; }
+                                    // STABILITY-FIX (AUDIT_STABILITY_V1 F3): MainModule.FileName
+                                    // can take tens of ms and throws on protected processes; it
+                                    // ran on every 500ms tick inside _stateLock while the UI
+                                    // thread reads CurrentState on the same lock. Cache the
+                                    // foreground PID's path for 2s so the locked path stays fast.
+                                    int fgp = (int)pid;
+                                    if (_fgPathCachePid == fgp && (DateTime.Now - _fgPathCacheTime).TotalSeconds < FG_PATH_CACHE_SECONDS)
+                                    {
+                                        _currentState.ActiveProcessPath = _fgPathCachePath;
+                                    }
+                                    else
+                                    {
+                                        string fgpPath = "";
+                                        try { fgpPath = p.MainModule.FileName; }
+                                        catch { fgpPath = ""; }
+                                        _fgPathCachePid = fgp;
+                                        _fgPathCachePath = fgpPath;
+                                        _fgPathCacheTime = DateTime.Now;
+                                        _currentState.ActiveProcessPath = fgpPath;
+                                    }
                                 }
                                 else
                                 {
@@ -2092,29 +2221,42 @@ namespace ClearWin
             _currentState.SentBytes = (long)(_netUploadKBps * 1024);
             _currentState.RecvBytes = (long)(_netDownloadKBps * 1024);
             // Boot slow detection (check once every 5 minutes)
+            // STABILITY-FIX (AUDIT_STABILITY_V1 F3): this WMI query ran synchronously
+            // inside CollectSystemState while holding _stateLock; a sick/slow WMI
+            // service (common on OEM machines) could freeze the UI thread, which
+            // reads CurrentState every 500ms on the same lock. Now runs on a
+            // background task with the same CompareExchange guard as the
+            // battery/disk/network queries below. AddSuggestion is lock-protected.
             if ((DateTime.Now - _lastBootCheckTime).TotalMinutes >= 5)
             {
                 _lastBootCheckTime = DateTime.Now;
-                try
+                if (System.Threading.Interlocked.CompareExchange(ref _bootQueryRunning, 1, 0) == 0)
                 {
-                    using (var bootQ = new ManagementObjectSearcher("SELECT LastBootUpTime FROM Win32_OperatingSystem"))
+                    System.Threading.Tasks.Task.Run(() =>
                     {
-                        foreach (ManagementObject mo in bootQ.Get())
+                        try
                         {
-                            DateTime lastBoot = ManagementDateTimeConverter.ToDateTime(Convert.ToString(mo["LastBootUpTime"]));
-                            double bootAgeSeconds = (DateTime.Now - lastBoot).TotalSeconds;
-                            // If system just booted (less than 5 minutes ago), check for slow boot
-                            if (bootAgeSeconds < 300 && bootAgeSeconds > 120)
+                            using (var bootQ = new ManagementObjectSearcher("SELECT LastBootUpTime FROM Win32_OperatingSystem"))
                             {
-                                AddSuggestion("Slow Boot Detected", 
-                                    "System boot took " + string.Format("{0:F0}", bootAgeSeconds / 60) + " minutes",
-                                    "Consider disabling unnecessary startup programs or upgrading to SSD",
-                                    SuggestionPriority.High, "Performance", 60, false);
+                                foreach (ManagementObject mo in bootQ.Get())
+                                {
+                                    DateTime lastBoot = ManagementDateTimeConverter.ToDateTime(Convert.ToString(mo["LastBootUpTime"]));
+                                    double bootAgeSeconds = (DateTime.Now - lastBoot).TotalSeconds;
+                                    // If system just booted (less than 5 minutes ago), check for slow boot
+                                    if (bootAgeSeconds < 300 && bootAgeSeconds > 120)
+                                    {
+                                        AddSuggestion("Slow Boot Detected",
+                                            "System boot took " + string.Format("{0:F0}", bootAgeSeconds / 60) + " minutes",
+                                            "Consider disabling unnecessary startup programs or upgrading to SSD",
+                                            SuggestionPriority.High, "Performance", 60, false);
+                                    }
+                                }
                             }
                         }
-                    }
+                        catch (Exception ex) { LogError("CollectSystemState.BootQuery", ex); }
+                        finally { System.Threading.Interlocked.Exchange(ref _bootQueryRunning, 0); }
+                    });
                 }
-                catch (Exception ex) { LogError("CollectSystemState", ex); }
             }
             _currentState.CpuCoreCount = Environment.ProcessorCount;
             // CPU Freq: registry only once (never changes)
@@ -3924,8 +4066,14 @@ namespace ClearWin
         // ExecuteDecision may be invoked from the UI thread (ApprovePendingDecision,
         // ApplyFullSystemOptimization) and from the tick thread (ProcessDecisions,
         // FpsStabilizer). Serialize execution so system-changing work and the shared
-        // rollback/budget state are never touched by two threads at once. The tick
-        // path already holds _decisionLock, so this is a reentrant acquire there.
+        // rollback/budget state are never touched by two threads at once.
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F4): execution now runs under the
+        // dedicated _executionLock instead of _decisionLock. ExecuteDecisionCore
+        // performs up to ~16s of blocking OS calls (powercfg WaitForExit); while it
+        // held _decisionLock every UI read of Stats/DecisionHistory froze for the
+        // whole duration. _decisionLock now guards only short table sections inside
+        // the core. Lock order: _executionLock (outer) -> _decisionLock (inner);
+        // the tick path acquires _executionLock reentrantly (Monitor is reentrant).
         private void ExecuteDecision(AgentDecision d)
         {
             // Observation only: capture the state the rules saw, record what a
@@ -3935,7 +4083,7 @@ namespace ClearWin
             ObserveBeforeExecution(d);
             try
             {
-                lock (_decisionLock) { ExecuteDecisionCore(d); }
+                lock (_executionLock) { ExecuteDecisionCore(d); }
             }
             finally
             {
@@ -4752,8 +4900,8 @@ namespace ClearWin
                 {
                     try
                     {
-                        uint cur;
-                        NtSetTimerResolution(5000, true, out cur);
+                        // STABILITY-FIX (F1): routed through TimerResolutionManager.
+                        TimerResolutionManager.Acquire("SmartAgent.BoostGamePriority", 5000);
                         ExecuteCoreParking(false);
                         EnforceGameDedicatedGpuAndPower(_currentState.ActiveProcess, _currentState.ActiveProcessPath);
                     }
@@ -4850,8 +4998,8 @@ namespace ClearWin
                 // 1. Maintain 1.0ms high-precision desktop timer resolution for fluid DWM & mouse input
                 try
                 {
-                    uint cur;
-                    NtSetTimerResolution(TIMER_RESOLUTION_DESKTOP, true, out cur);
+                    // STABILITY-FIX (F1): routed through TimerResolutionManager.
+                    TimerResolutionManager.Acquire("SmartAgent.DesktopSmoothness", TIMER_RESOLUTION_DESKTOP);
                 }
                 catch (Exception exTimer) { LogError("ExecuteDesktopSmoothness.Timer", exTimer); }
 
@@ -5025,8 +5173,8 @@ namespace ClearWin
                 // 5. Ensure high-resolution kernel timer 0.500ms to eliminate D3D frame pacing jitter
                 try
                 {
-                    uint cur;
-                    NtSetTimerResolution(5000, true, out cur);
+                    // STABILITY-FIX (F1): routed through TimerResolutionManager.
+                    TimerResolutionManager.Acquire("SmartAgent.BalanceGameLoad", 5000);
                 }
                 catch { }
 
@@ -5120,8 +5268,8 @@ namespace ClearWin
                 // 1. Force High Resolution Kernel Timer (0.500ms)
                 try
                 {
-                    uint cur;
-                    NtSetTimerResolution(5000, true, out cur);
+                    // STABILITY-FIX (F1): routed through TimerResolutionManager.
+                    TimerResolutionManager.Acquire("SmartAgent.FpsLock", 5000);
                 }
                 catch { }
 
@@ -6562,51 +6710,43 @@ namespace ClearWin
             }
         }
 
+        // STABILITY-FIX (F1): the adaptive per-mode request is now an owned
+        // Acquire/Release on the centralized TimerResolutionManager, so it can
+        // never stomp (or be stomped by) other owners' requests, and the legacy
+        // write-only _timerResRefCount is no longer consulted.
         private void ApplyAdaptiveTimerResolution()
         {
-            lock (_timerResLock)
+            try
             {
-                try
+                if (_appMode == AppMode.Gaming)
                 {
-                    uint current;
-                    if (_appMode == AppMode.Gaming)
-                    {
-                        NtSetTimerResolution(TIMER_RESOLUTION_GAMING, true, out current);
-                    }
-                    else if (_appMode == AppMode.Desktop)
-                    {
-                        NtSetTimerResolution(TIMER_RESOLUTION_DESKTOP, true, out current);
-                    }
-                    else
-                    {
-                        NtSetTimerResolution(TIMER_RESOLUTION_DEFAULT, false, out current);
-                    }
+                    TimerResolutionManager.Acquire("SmartAgent.Adaptive", TIMER_RESOLUTION_GAMING);
                 }
-                catch (Exception ex)
+                else if (_appMode == AppMode.Desktop)
                 {
-                    LogError("ApplyAdaptiveTimerResolution", ex);
-                    try
-                    {
-                        uint current;
-                        NtSetTimerResolution(TIMER_RESOLUTION_DEFAULT, false, out current);
-                    }
-                    catch (Exception exDef) { LogError("ApplyAdaptiveTimerResolution", exDef); }
+                    TimerResolutionManager.Acquire("SmartAgent.Adaptive", TIMER_RESOLUTION_DESKTOP);
                 }
+                else
+                {
+                    TimerResolutionManager.Release("SmartAgent.Adaptive");
+                }
+            }
+            catch (Exception ex)
+            {
+                LogError("ApplyAdaptiveTimerResolution", ex);
+                try { TimerResolutionManager.ReleaseAll(); }
+                catch (Exception exDef) { LogError("ApplyAdaptiveTimerResolution", exDef); }
             }
         }
 
         private void ResetTimerResolution()
         {
-            lock (_timerResLock)
+            // STABILITY-FIX (F1): full revert through the centralized manager.
+            try
             {
-                try
-                {
-                    _timerResRefCount = 0;
-                    uint current;
-                    NtSetTimerResolution(TIMER_RESOLUTION_DEFAULT, false, out current);
-                }
-                catch (Exception ex) { LogError("ResetTimerResolution", ex); }
+                TimerResolutionManager.ReleaseAll();
             }
+            catch (Exception ex) { LogError("ResetTimerResolution", ex); }
         }
 
         private void SelfHealthCheck()

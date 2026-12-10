@@ -304,7 +304,11 @@ namespace ClearWin
         private TextBlock _monitorGameTxt;
         private StackPanel _monitorAlertStack;
 
-        private bool _timerResActive = false;
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F1 + F20): timer-resolution ownership
+        // is centralized in TimerResolutionManager (thread-safe, ref-counted).
+        // This flag is now a read-only view of "any owner holds a high-res
+        // request" - kept because MainWindow.WebUi.cs reads it for the UI badge.
+        private bool _timerResActive { get { return TimerResolutionManager.IsAnyActive; } }
         private bool _servicesBoosted = false;
         private bool _shutdownPending = false;
         private string[] _targetServices = new[] { "Spooler", "RemoteRegistry", "WbioSrvc", "MapsBroker", "DiagTrack", "WSearch" };
@@ -534,6 +538,29 @@ namespace ClearWin
                 try { if (_mainTimer != null) _mainTimer.Stop(); } catch (Exception ex12) { CWLog.Error("MainWindow", ex12); }
                 try { if (_animTimer != null) _animTimer.Stop(); } catch (Exception ex13) { CWLog.Error("MainWindow", ex13); }
                 try { if (_monitorTimer != null) _monitorTimer.Stop(); } catch (Exception ex14) { CWLog.Error("MainWindow", ex14); }
+
+                // STABILITY-FIX (AUDIT_STABILITY_V1 F6): shutdown ordering race.
+                // Previously the revert paths below ran while a background agent
+                // Tick could still be executing decisions, and the kill switch was
+                // only armed later inside _agent.Stop() - so an in-flight Tick could
+                // re-apply power plan / priorities / timer changes AFTER the system
+                // had been restored, leaving the machine modified on exit.
+                // Now: (1) arm the kill switch first so any queued/running Tick
+                // bails at its first line, (2) bounded-wait for the in-flight Tick
+                // (max ~3s) so the revert paths below run strictly last.
+                try { if (_agent != null) _agent.ArmKillSwitch(); } catch (Exception exArm) { CWLog.Error("MainWindow.Shutdown.ArmKillSwitch", exArm); }
+                try
+                {
+                    int shutdownWaitMs = 0;
+                    while (System.Threading.Volatile.Read(ref _agentTickBusy) != 0 && shutdownWaitMs < 3000)
+                    {
+                        System.Threading.Thread.Sleep(100);
+                        shutdownWaitMs += 100;
+                    }
+                    if (shutdownWaitMs > 0) CWLog.Info("MainWindow.Shutdown", "Waited " + shutdownWaitMs + "ms for in-flight agent tick before revert.");
+                }
+                catch (Exception exWait) { CWLog.Error("MainWindow.Shutdown.WaitTick", exWait); }
+
                 HideOverlay();
                 try { RestoreGameProcessPriorities(); } catch (Exception exPriorityRestore) { CWLog.Error("MainWindow.PriorityRestore", exPriorityRestore); }
 
@@ -574,8 +601,10 @@ namespace ClearWin
             {
                 CWLog.Info("MainWindow", "Window closed - application shutting down (shutdownPending=" + _shutdownPending + ")");
                 // Revert global timer resolution to Windows default (15.625ms) on exit.
-                // MainWindow.Logic sets 0.5ms at lines ~1099/1288 with no prior revert.
-                try { if (_timerResActive) { uint cur; NtSetTimerResolution(5000, false, out cur); _timerResActive = false; } } catch (Exception ex19) { CWLog.Error("MainWindow", ex19); }
+                // STABILITY-FIX (F1): release this window's owned request through the
+                // centralized manager; any remaining owners (agent adaptive/micro-opt)
+                // are released by _agent.Stop() -> ResetTimerResolution() below.
+                try { TimerResolutionManager.Release("MainWindow.Boot"); } catch (Exception ex19) { CWLog.Error("MainWindow", ex19); }
                 // Full system restore on exit so the app never leaves the machine in a
                 // modified state: game-mode changes (plan, core parking, services),
                 // then agent-level revert (power plan, process priorities, cores,
@@ -721,9 +750,9 @@ namespace ClearWin
                 // 2. Set high-precision timer resolution (0.500ms)
                 try
                 {
-                    uint cur;
-                    int hr = NtSetTimerResolution(5000, true, out cur);
-                    if (hr == 0) _timerResActive = true;
+                    // STABILITY-FIX (F1): owned request via the centralized manager
+                    // instead of a fire-and-forget NtSetTimerResolution + bool flag.
+                    TimerResolutionManager.Acquire("MainWindow.Boot", 5000);
                 }
                 catch (Exception exTimer) { CWLog.Error("BootStabilization.Timer", exTimer); }
 
@@ -913,7 +942,10 @@ namespace ClearWin
                     miType.GetEvent("Click").AddEventHandler(showItem, new EventHandler((ts, te) => { Dispatcher.BeginInvoke(new Action(() => ShowFromTray())); }));
                     addM.Invoke(itemsColl, new[] { showItem });
                     var boostItem = Activator.CreateInstance(miType, new object[] { "Boost \u0633\u0631\u064A\u0639" });
-                    miType.GetEvent("Click").AddEventHandler(boostItem, new EventHandler((ts, te) => { Dispatcher.BeginInvoke(new Action(() => { OptimizeRAM(); PurgeStandbyList(); })); }));
+                    // STABILITY-FIX (F2): OptimizeRAM enumerates every process and
+                    // calls EmptyWorkingSet on the UI thread via BeginInvoke; moved
+                    // to a background task so the window never freezes on it.
+                    miType.GetEvent("Click").AddEventHandler(boostItem, new EventHandler((ts, te) => { System.Threading.Tasks.Task.Run(() => { try { OptimizeRAM(); PurgeStandbyList(); } catch (Exception exBoostTray) { CWLog.Error("MainWindow.Tray.Boost", exBoostTray); } }); }));
                     addM.Invoke(itemsColl, new[] { boostItem });
                     var sep1 = Activator.CreateInstance(miType);
                     miType.GetProperty("Text").SetValue(sep1, "-", null);
@@ -1820,13 +1852,24 @@ namespace ClearWin
             boostBtn.MouseLeave += (s2, e2) => { boostBtn.Background = new SolidColorBrush(Color.FromArgb(28, 16, 185, 129)); };
             boostBtn.MouseDown += (s2, e2) =>
             {
-                try
+                // STABILITY-FIX (F2): full process enumeration + EmptyWorkingSet +
+                // standby purge ran synchronously on the UI thread (and swallowed
+                // exceptions with an empty catch); moved to background, result
+                // reported through the toast on the dispatcher.
+                System.Threading.Tasks.Task.Run(() =>
                 {
-                    OptimizeRAM();
-                    PurgeStandbyList();
-                    ShowToast("تم تنظيف الرام وتسريع النظام فوراً!", Theme.Green);
-                }
-                catch { }
+                    try
+                    {
+                        OptimizeRAM();
+                        PurgeStandbyList();
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            try { ShowToast("تم تنظيف الرام وتسريع النظام فوراً!", Theme.Green); }
+                            catch (Exception exToast) { CWLog.Error("MainWindow.Boost.Toast", exToast); }
+                        }));
+                    }
+                    catch (Exception exBoost) { CWLog.Error("MainWindow.Boost", exBoost); }
+                });
             };
             rightStack.Children.Add(boostBtn);
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -190,23 +190,16 @@ namespace ClearWin
         }
 
         // === Set Timer Resolution (helper) ===
-        // Thread-safe + tracked: routes through the same ref-counted system used by
-        // ApplyAdaptiveTimerResolution / ResetTimerResolution so Stop() always reverts.
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F1): routed through the centralized
+        // ref-counted TimerResolutionManager. Previously this incremented the
+        // write-only _timerResRefCount under _timerResLock and called
+        // NtSetTimerResolution directly, so the request could never be released
+        // and could be stomped by other owners (game mode, user toggle).
         private bool SetTimerResolution(uint resolution)
         {
             try
             {
-                lock (_timerResLock)
-                {
-                    uint current;
-                    int hr = NtSetTimerResolution(resolution, true, out current);
-                    if (hr >= 0)
-                    {
-                        _timerResRefCount++;
-                        return true;
-                    }
-                    return false;
-                }
+                return TimerResolutionManager.Acquire("SmartAgent.MicroOpt", resolution);
             }
             catch { return false; }
         }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -655,20 +655,44 @@ namespace ClearWin
             finally { if (p != IntPtr.Zero) Marshal.FreeHGlobal(p); }
         }
 
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F8): this trim used to EmptyWorkingSet
+        // EVERY process - including dwm/explorer/system processes and the actively
+        // rendering game - with no blacklist and no game guard, from a button that
+        // is only used DURING gameplay (the worst possible path for the very
+        // feature that exists to protect frames). Now mirrors the central
+        // implementation's guards: defer while a game is in the foreground, and
+        // never touch system processes, self, PID<=4 or the foreground app.
         private void CleanAllWorkingSets()
         {
+            if (IsLikelyGameForeground())
+            {
+                try { if (_statusMsg != null) _statusMsg.Text = "تنظيف RAM مؤجل أثناء اللعب لحماية سلاسة الإطارات"; } catch (Exception ex27) { CWLog.Error("OverlayWindow", ex27); }
+                return;
+            }
+            int selfPid = Process.GetCurrentProcess().Id;
+            uint fgPid = 0;
+            try { IntPtr fgWin = GetForegroundWindow(); GetWindowThreadProcessId(fgWin, out fgPid); } catch { }
             Process[] procs = Process.GetProcesses();
+            int trimmed = 0;
             try
             {
                 foreach (var p in procs)
                 {
-                    try { if (!p.HasExited) EmptyWorkingSet(p.Handle); } catch (Exception ex25) { CWLog.Error("OverlayWindow", ex25); }
+                    try
+                    {
+                        if (p.HasExited || p.Id <= 4 || p.Id == selfPid || (fgPid > 0 && p.Id == fgPid)) continue;
+                        if (SmartAgent.SYSTEM_PROCESSES.Contains(p.ProcessName)) continue;
+                        EmptyWorkingSet(p.Handle);
+                        trimmed++;
+                    }
+                    catch (Exception ex25) { CWLog.Error("OverlayWindow", ex25); }
                 }
             }
             finally
             {
                 foreach (var p in procs) { try { p.Dispose(); } catch (Exception ex26) { CWLog.Error("OverlayWindow", ex26); } }
             }
+            CWLog.Info("OverlayWindow", "CleanAllWorkingSets: trimmed " + trimmed + " non-protected processes (game/system/foreground excluded).");
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();

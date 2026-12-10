@@ -211,10 +211,13 @@ namespace ClearWin
                     if (idx == 0) { RunAllOptimizations(); ShowToast("Optimization started", Theme.Accent); }
                     else if (idx == 1)
                     {
-                        try { OptimizeRAM(); } catch (Exception ex) { CWLog.Error("MainWindow.Pages", ex); }
-                        try { PurgeStandbyList(); } catch (Exception ex2) { CWLog.Error("MainWindow.Pages", ex2); }
+                        // STABILITY-FIX (F2): OptimizeRAM/PurgeStandbyList enumerate
+                        // every process on the UI thread; moved into the background
+                        // task that already runs the power-plan switch.
                         System.Threading.Tasks.Task.Run(() =>
                         {
+                            try { OptimizeRAM(); } catch (Exception ex) { CWLog.Error("MainWindow.Pages", ex); }
+                            try { PurgeStandbyList(); } catch (Exception ex2) { CWLog.Error("MainWindow.Pages", ex2); }
                             try { SmartAgent.ActivateHighestPerformancePowerPlan(); }
                             catch (Exception ex3) { CWLog.Error("MainWindow.Pages", ex3); }
                         });
@@ -1024,13 +1027,29 @@ namespace ClearWin
                 qBtn.Child = MakeText(qa[qi][0], 12, qc, true);
                 qBtn.MouseDown += (sq, eq) =>
                 {
-                    if (qIdx == 0) { OptimizeRAM(); PurgeStandbyList(); MessageBox.Show("تم تنظيف RAM!", "إجراء سريع"); }
+                    // STABILITY-FIX (F2): the RAM quick actions enumerated every
+                    // process and purged the standby list synchronously on the UI
+                    // thread (up to seconds of freeze under load); moved to a
+                    // background task with the result reported via the dispatcher.
+                    if (qIdx == 0)
+                    {
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try { OptimizeRAM(); PurgeStandbyList(); }
+                            catch (Exception exQa) { CWLog.Error("MainWindow.Pages.Qa", exQa); }
+                            Dispatcher.BeginInvoke(new Action(() => { try { MessageBox.Show("تم تنظيف RAM!", "إجراء سريع"); } catch (Exception exQaMsg) { CWLog.Error("MainWindow.Pages.Qa", exQaMsg); } }));
+                        });
+                    }
                     else if (qIdx == 1)
                     {
-                        OptimizeRAM(); PurgeStandbyList();
-                        try { var fg = GetForegroundWindow(); uint pid; GetWindowThreadProcessId(fg, out pid); if (pid > 0) { using (var pp = Process.GetProcessById((int)pid)) { pp.PriorityClass = ProcessPriorityClass.High; } } } catch (Exception ex28) { CWLog.Error("MainWindow.Pages", ex28); }
-                        try { using (Process.Start(new ProcessStartInfo("powercfg.exe", "/setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") { CreateNoWindow = true, UseShellExecute = false })) { } } catch (Exception ex29) { CWLog.Error("MainWindow.Pages", ex29); }
-                        MessageBox.Show("تم تطبيق Boost!", "إجراء سريع");
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try { OptimizeRAM(); PurgeStandbyList(); }
+                            catch (Exception exQa) { CWLog.Error("MainWindow.Pages.Qa", exQa); }
+                            try { var fg = GetForegroundWindow(); uint pid; GetWindowThreadProcessId(fg, out pid); if (pid > 0) { using (var pp = Process.GetProcessById((int)pid)) { pp.PriorityClass = ProcessPriorityClass.High; } } } catch (Exception ex28) { CWLog.Error("MainWindow.Pages", ex28); }
+                            try { using (Process.Start(new ProcessStartInfo("powercfg.exe", "/setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") { CreateNoWindow = true, UseShellExecute = false })) { } } catch (Exception ex29) { CWLog.Error("MainWindow.Pages", ex29); }
+                            Dispatcher.BeginInvoke(new Action(() => { try { MessageBox.Show("تم تطبيق Boost!", "إجراء سريع"); } catch (Exception exQaMsg) { CWLog.Error("MainWindow.Pages.Qa", exQaMsg); } }));
+                        });
                     }
                     else if (qIdx == 2)
                     {
@@ -1339,7 +1358,26 @@ namespace ClearWin
 
             var pingBtn = new Border { Background = new SolidColorBrush(Theme.Purple), CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 8, 14, 8), Cursor = Cursors.Hand };
             pingBtn.Child = MakeText("اختبار الاتصال بقوقل", 12, Colors.White, true);
-            pingBtn.MouseDown += (s2, e2) => { try { var p = new Ping(); var r = p.Send("8.8.8.8", 3000); MessageBox.Show(string.Format("Google: {0}ms ({1})", r.RoundtripTime, r.Status), "ClearWin"); } catch (Exception ex) { MessageBox.Show("فشل الاتصال: " + ex.Message, "ClearWin"); } };
+            // STABILITY-FIX (F2): Ping.Send(3000) blocked the UI thread for up to 3
+            // seconds on click; moved to a background task with the result reported
+            // via the dispatcher.
+            pingBtn.MouseDown += (s2, e2) =>
+            {
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        var p = new Ping();
+                        var r = p.Send("8.8.8.8", 3000);
+                        Dispatcher.BeginInvoke(new Action(() => { try { MessageBox.Show(string.Format("Google: {0}ms ({1})", r.RoundtripTime, r.Status), "ClearWin"); } catch (Exception exPingMsg) { CWLog.Error("MainWindow.Pages.Ping", exPingMsg); } }));
+                    }
+                    catch (Exception ex)
+                    {
+                        string errMsg = ex.Message;
+                        Dispatcher.BeginInvoke(new Action(() => { try { MessageBox.Show("فشل الاتصال: " + errMsg, "ClearWin"); } catch (Exception exPingMsg) { CWLog.Error("MainWindow.Pages.Ping", exPingMsg); } }));
+                    }
+                });
+            };
             btnRow.Children.Add(pingBtn);
 
             innerStack.Children.Add(btnRow); card.Child = innerStack; stack.Children.Add(card);

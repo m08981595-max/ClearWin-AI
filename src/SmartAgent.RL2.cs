@@ -197,11 +197,35 @@ namespace ClearWin
             Dictionary<string, double> row;
             if (!_stateQ.TryGetValue(stateKey, out row))
             {
-                if (_stateQ.Count >= RL2_MAX_STATES) EvictColdestState();
+                // STABILITY-FIX (AUDIT_STABILITY_V1 F7): unified capacity guard.
+                EnsureStateCapacityLocked(stateKey);
                 row = new Dictionary<string, double>();
                 _stateQ[stateKey] = row;
             }
             row[action] = value;
+        }
+
+        // STABILITY-FIX (AUDIT_STABILITY_V1 F7): single capacity guard used by
+        // every table setter. Previously only _stateQ enforced RL2_MAX_STATES
+        // while _stateQB/_stateVisits/_stateQTarget grew without limit (memory
+        // creep in long-running sessions), and orphan rows could appear when the
+        // Double-Q B-side update touched Q_B before Q_A for a new state.
+        // Must be called under _rl2Lock.
+        private void EnsureStateCapacityLocked(string stateKey)
+        {
+            if (string.IsNullOrEmpty(stateKey)) return;
+            if (_stateQ.ContainsKey(stateKey) && _stateQB.ContainsKey(stateKey)
+                && _stateQTarget.ContainsKey(stateKey) && _stateVisits.ContainsKey(stateKey))
+                return; // state fully present: no new row is being created
+            int guard = 0;
+            while ((_stateQ.Count >= RL2_MAX_STATES || _stateQB.Count >= RL2_MAX_STATES ||
+                    _stateQTarget.Count >= RL2_MAX_STATES || _stateVisits.Count >= RL2_MAX_STATES) && guard++ < 10000)
+            {
+                int before = _stateQ.Count + _stateQB.Count + _stateQTarget.Count + _stateVisits.Count;
+                EvictColdestState();
+                int after = _stateQ.Count + _stateQB.Count + _stateQTarget.Count + _stateVisits.Count;
+                if (after >= before) break; // nothing evictable; avoid an infinite loop
+            }
         }
 
         // Bounds the state table: drops the least-visited state (and its target
@@ -210,12 +234,20 @@ namespace ClearWin
         private void EvictColdestState()
         {
             string coldest = null; long minV = long.MaxValue;
-            foreach (var kv in _stateQ)
+            // STABILITY-FIX (F7): consider the UNION of all four tables so orphan
+            // rows (e.g. a _stateQB row created by the Double-Q B-side update
+            // before any _stateQ row existed) are also evictable.
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var key in _stateQ.Keys) seen.Add(key);
+            foreach (var key in _stateQB.Keys) seen.Add(key);
+            foreach (var key in _stateQTarget.Keys) seen.Add(key);
+            foreach (var key in _stateVisits.Keys) seen.Add(key);
+            foreach (var key in seen)
             {
                 long tot = 0;
                 Dictionary<string, int> vr;
-                if (_stateVisits.TryGetValue(kv.Key, out vr)) foreach (var v in vr) tot += v.Value;
-                if (tot < minV) { minV = tot; coldest = kv.Key; }
+                if (_stateVisits.TryGetValue(key, out vr)) foreach (var v in vr) tot += v.Value;
+                if (tot < minV) { minV = tot; coldest = key; }
             }
             if (coldest == null) return;
             _stateQ.Remove(coldest);
@@ -240,6 +272,9 @@ namespace ClearWin
             Dictionary<string, double> row;
             if (!_stateQB.TryGetValue(stateKey, out row))
             {
+                // STABILITY-FIX (F7): was unbounded — the Double-Q B-side update
+                // could create _stateQB rows for states with no capacity check.
+                EnsureStateCapacityLocked(stateKey);
                 row = new Dictionary<string, double>();
                 _stateQB[stateKey] = row;
             }
@@ -319,6 +354,8 @@ namespace ClearWin
                 Dictionary<string, int> vRow;
                 if (!_stateVisits.TryGetValue(stateKey, out vRow))
                 {
+                    // STABILITY-FIX (F7): _stateVisits was unbounded.
+                    EnsureStateCapacityLocked(stateKey);
                     vRow = new Dictionary<string, int>();
                     _stateVisits[stateKey] = vRow;
                 }
@@ -412,11 +449,21 @@ namespace ClearWin
 
         private void UpdateStateQTargets()
         {
-            foreach (var st in _stateQ)
+            // STABILITY-FIX (F7-regression): snapshot the rows BEFORE iterating.
+            // EnsureStateCapacityLocked below may evict rows from _stateQ (F7 added
+            // the capacity guard here), and removing from a Dictionary while a
+            // foreach enumerates it throws "Collection was modified". The snapshot
+            // decouples enumeration from mutation; evicting a row mid-loop is then
+            // harmless (we only write into its target row).
+            var rows = new List<KeyValuePair<string, Dictionary<string, double>>>(_stateQ.Count);
+            foreach (var st in _stateQ) rows.Add(new KeyValuePair<string, Dictionary<string, double>>(st.Key, st.Value));
+            foreach (var st in rows)
             {
                 Dictionary<string, double> tRow;
                 if (!_stateQTarget.TryGetValue(st.Key, out tRow))
                 {
+                    // STABILITY-FIX (F7): _stateQTarget was unbounded.
+                    EnsureStateCapacityLocked(st.Key);
                     tRow = new Dictionary<string, double>();
                     _stateQTarget[st.Key] = tRow;
                 }
@@ -465,6 +512,9 @@ namespace ClearWin
             if (string.IsNullOrEmpty(stateKey) || string.IsNullOrEmpty(action)) return;
             lock (_rl2Lock)
             {
+                // STABILITY-FIX (F7): seeding wrote into all three side tables
+                // without any capacity check.
+                EnsureStateCapacityLocked(stateKey);
                 SetStateQValue(stateKey, action, value);
                 SetStateQBValue(stateKey, action, value);
 
@@ -642,14 +692,23 @@ namespace ClearWin
                             double tgt = double.Parse(p[4], CultureInfo.InvariantCulture);
                             int vis = int.Parse(p[5], CultureInfo.InvariantCulture);
                             if (_stateQ.Count >= RL2_MAX_STATES) break;
+                            // STABILITY-FIX (F7): create the visit row BEFORE the Q
+                            // rows so capacity eviction (least-visited first) can
+                            // never drop a state that was just loaded from disk,
+                            // and every side table passes the unified capacity gate.
+                            Dictionary<string, int> vr;
+                            if (!_stateVisits.TryGetValue(state, out vr))
+                            {
+                                EnsureStateCapacityLocked(state);
+                                vr = new Dictionary<string, int>();
+                                _stateVisits[state] = vr;
+                            }
+                            vr[action] = Math.Max(1, vis);
                             SetStateQValue(state, action, q);
                             SetStateQBValue(state, action, qb);
                             Dictionary<string, double> tr;
-                            if (!_stateQTarget.TryGetValue(state, out tr)) { tr = new Dictionary<string, double>(); _stateQTarget[state] = tr; }
+                            if (!_stateQTarget.TryGetValue(state, out tr)) { EnsureStateCapacityLocked(state); tr = new Dictionary<string, double>(); _stateQTarget[state] = tr; }
                             tr[action] = tgt;
-                            Dictionary<string, int> vr;
-                            if (!_stateVisits.TryGetValue(state, out vr)) { vr = new Dictionary<string, int>(); _stateVisits[state] = vr; }
-                            vr[action] = Math.Max(1, vis);
                         }
                         catch (Exception ex) { CWLog.Error("SmartAgent.RL2", ex); }
                     }
