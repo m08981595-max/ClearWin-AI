@@ -1743,6 +1743,11 @@ namespace ClearWin
                         RunAdvancedAnomalyDetection();
                         UpdateAdvancedFeatures();
                     });
+                    // PREDICTOR-V1: advisory GRU time-series prediction layer.
+                    // NEVER triggers actions — the existing PolicyGate remains the
+                    // sole execution path. RunSafe isolates any failure from the
+                    // rest of the tick (disable-sticky + single log are internal).
+                    RunSafe("PredictiveIntegration", () => RunPredictiveIntegration(_currentState));
                     // === Feature 10: Save pre-optimization state ===
                     RunSafe("SavePreOptState", () => SavePreOptState("tick"));
                     // STABILITY-FIX (F4): execution serialized under _executionLock
@@ -7772,6 +7777,10 @@ namespace ClearWin
                 }
                 catch (Exception ex) { LogError("Stop", ex); }
             }
+            // PREDICTOR-V1: persist the GRU checkpoint so this session's online
+            // learning survives shutdown (PersistPredictiveModel is internally
+            // fail-safe: it only logs and never breaks the shutdown sequence).
+            PersistPredictiveModel();
         }
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]

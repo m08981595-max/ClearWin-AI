@@ -220,6 +220,8 @@ namespace ClearWin
             Run("Outcome: Impact Aggregate Is Honest", UnitTests.TestOutcomeProbeImpactAggregatePublic);
             Run("Outcome: Read Records Is Tolerant", UnitTests.TestOutcomeProbeReadRecordsIsTolerantPublic);
             Run("Outcome: Capture Reads Real Hardware", UnitTests.TestOutcomeProbeCaptureReadsRealHardwarePublic);
+            Run("TimeSeries: GRU Predictor Suite", TimeSeriesPredictorTests.RunAll);
+            Run("ProcessFeatures: Collector Suite", ProcessFeatureCollectorTests.RunAll);
 
             _sw.Stop();
             Console.WriteLine();

@@ -63,6 +63,8 @@
     <Compile Remove="src\AIDecisionDemo.cs" />
     <Compile Remove="src\NeuralNetworkTest.cs" />
     <Compile Remove="src\OptimizationAITest.cs" />
+    <Compile Remove="src\TimeSeriesPredictorTests.cs" />
+    <Compile Remove="src\ProcessFeatureCollectorTests.cs" />
     <Compile Remove="src\AdminHelper\**" />
     <Compile Remove="src\WebInstaller\**" />
     <Compile Remove="src\AgentHost.cs" />
