@@ -73,6 +73,14 @@
 - **Live deployment 21:41:** new build → install dir + bin\Debug\net472 (backup_fix2_20261210\ holds previous). PID 3508 healthy (149-152MB, Responding); **ts_predictor.dat + .sha created 21:47:15** (89,763B) proving the tick hook fires, warm-start ran, and checkpointing works; live training continues (rl2.dat stable at cap 845,440B; agent files rotating every ~34s); decisions flowing (Scheduled_* SUCCESS 21:44-21:47).
 - **30-min monitoring (21:08-21:38, pre-predictor build): 15/15 polls ALIVE**, WS 108-112MB stable, CPU ~24%/core avg, rl2.dat refilled to cap then gently evicted (845K→816K — F7 bound proven under live load), ai_mem shrinking (compaction), 13 decisions/hour, zero crashes.
 - **Logs:** FIXES_PREDICTOR_LOG.md + FIXES_FEATURES_LOG.md (full 28-index feature table). Game/system tables in collector are deliberate local copies — sync if SmartAgent's change (tagged PROCFEATURES-V1).
+
+## 🧹 0.0 AI-CODE CLEANUP ROUND (2026-12-10 22:05)
+- **Directive:** "نضّف كود ClearWin المكتوب بالـAI" (video recommendation: «نضّف الكود اللي كتبه الـAI» — Ahmed Ashraf).
+- **Method:** automated repo-wide usage scan → delete only proven-dead → build+test verification. Zero behavioral change.
+- **Removed:** `_tsInitLogged` field (CS0169 warning source), 5 unused public properties in TimeSeriesPredictor (InputDim/HiddenDim/SeqLen/LearnSteps/LastLoss — backing fields stay internal), and **DashboardView.cs entirely** (1,523 lines / 67KB dead UserControl compiled into the shipping exe — all 4 repo references were historical comments; moved to backups\dead_code_20261210\ per non-destructive protocol, git history preserves original).
+- **Verified NOT dead (kept):** `flag` (comment false-positive), PRIORITY_REALTIME (4 real uses), EvaluateLoss (test-used), all FIX/PREDICTOR/PROCFEATURES tags (provenance), architectural duplicates (RAM-trim paths etc. — refactoring, not cleanup; tracked in REVIEW_V2_ARCHITECTURE roadmap).
+- **Verification:** main 144 sources / tests 151 — **0 errors, 0 warnings** (first clean-warning build). Tests **189/190 identical to pre-cleanup** (TimeSeries 8/8, ProcessFeatures 8/8; sole failure environmental). Deployed: exe −31,744 bytes, PID 11764 alive, ts_predictor.dat survived restart (checkpoint 22:02), live decisions 22:04.
+- **Log:** CLEANUP_LOG_20261210.md. Operational note: graceful close exceeded 30s again (long revert chain) — force-kill safe due to periodic checkpointing; candidate for the F6 shutdown-latency fix.
 # System Maintenance: AUDIT #121 ACTIVE (+3,684.7 pts, Step #3071, 98.3% Window Accuracy across 60 audited cycles). WebUI Performance Optimization Deployed (eliminated 806KB markdown parsing lag with 13KB rolling JSON feed clearwin_ai_recent_feed.json, added DOM signature caching to stop glass re-render freezes, 200x faster updates). Commit 4e06737 pushed to GitHub.
 
 ## 🌐 0.0 PHASE 3: AUTONOMOUS NETWORK & BUFFERBLOAT GOVERNOR (2026-11-22 16:25)

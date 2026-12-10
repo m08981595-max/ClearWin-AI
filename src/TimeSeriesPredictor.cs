@@ -112,12 +112,10 @@ namespace ClearWin
             }
         }
 
-        public int InputDim { get { return _inputDim; } }
-        public int HiddenDim { get { return _hiddenDim; } }
-        public int SeqLen { get { return _seqLen; } }
+        // CLEANUP-20261210: removed unused public InputDim/HiddenDim/SeqLen/
+        // LearnSteps/LastLoss getters (dead per repo-wide usage scan — no caller
+        // in src or tests). Backing fields remain internal to the class.
         public bool IsTrained { get { lock (_lock) return _isTrained; } }
-        public long LearnSteps { get { lock (_lock) return _learnSteps; } }
-        public double LastLoss { get { lock (_lock) return _lastLoss; } }
 
         public TimeSeriesPredictor(int inputDim, int hiddenDim = 24, int seqLen = 30, int seed = 12345)
         {

@@ -61,7 +61,7 @@ namespace ClearWin
         private DateTime _tsLastSave = DateTime.MinValue;
         private bool _tsDisabled;           // sticky session-disable on any failure
         private bool _tsRiskLogged;         // edge-trigger for the 0.7 crossing log
-        private bool _tsInitLogged;
+        // CLEANUP-20261210: removed unused _tsInitLogged field (CS0169).
 
         // Cached latest prediction (read by the public properties / UI).
         private double _tsPredRam60, _tsPredRam180, _tsPredCpu60, _tsPredTemp60, _tsPredScore;

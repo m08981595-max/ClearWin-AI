@@ -206,7 +206,8 @@ namespace ClearWin
 
         private SmartAgent _agent;
         private FrameTimeTracker _frameTracker;
-        // DashboardView.cs exists but is not part of the active UI tree; the live
+        // DashboardView.cs (moved to backups\dead_code_20261210\ — 1,523 lines of
+        // dead UI code, never instantiated) was not part of the active UI tree; the live
         // dashboard is updated through the fallback TextBlocks below. The former
         // _dashboardView field was never assigned, so its update block was dead.
         private Dictionary<string, UIElement> _pageCache = new Dictionary<string, UIElement>();
