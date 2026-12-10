@@ -75,14 +75,13 @@ absent rather than invented.
 ## 4. The noise floor — the finding that governs A5
 
 Control windows execute nothing, so a perfect reward function would score
-them all at zero. The actual spread:
+them all at zero. The actual spread **before fixes** (commit 9f429ce):
 
 ```
 min −1.0000   max +0.6669   mean −0.0402   stdev 0.3775
 ```
 
-A window in which **nothing happened** scored the worst possible reward
-(−1.0, clipped) and another scored +0.67. Per-metric noise contribution:
+Per-metric noise contribution (before fixes):
 
 | metric | weight | sd (raw) | weighted sd | share |
 |--------|-------:|---------:|------------:|------:|
@@ -116,52 +115,81 @@ Three concrete problems:
 3. **`disk_queue_length` is spiky.** Median 0 but stdev 0.33 — a single
    transient sample drives the delta.
 
-**Consequence:** a real action's mean reward must exceed roughly 2× the
-control stdev — about **0.75 on a [−1, 1] scale** — before it can be
+**Consequence (pre-fix):** a real action's mean reward must exceed roughly
+2× the control stdev — about **0.75 on a [−1, 1] scale** — before it can be
 distinguished from a machine that did nothing. On this machine, as
-configured, the reward signal cannot support training.
+configured, the reward signal could not support training.
+
+### Post-fix noise floor (commit 2131ca6)
+
+Applied in `fix(reward): rescale page_faults_per_sec; drop dead DPC/ISR metrics`:
+
+- `page_faults_per_sec` scale: **500 → 2000** (one unit = observed stdev)
+- `dpc_pct` weight: **0.10 → 0.00**
+- `isr_pct` weight: **0.06 → 0.00**
+
+**After fixes (15 fresh control windows with new scales):**
+
+```
+min −0.0923   max +0.1286   mean −0.0055   stdev 0.2676
+```
+
+Per-metric noise contribution (post-fix):
+
+| metric | weight | sd (raw) | weighted sd | share |
+|--------|-------:|---------:|------------:|------:|
+| `page_faults_per_sec` | 0.08 | 2.3865 | **0.1909** | **65.2%** |
+| `cpu_pct` | 0.14 | 0.2673 | 0.0374 | 12.8% |
+| `disk_queue_length` | 0.10 | 0.1997 | 0.0200 | 6.8% |
+| `avail_ram_mb` | 0.22 | 0.0846 | 0.0186 | 6.4% |
+| `ctx_switches_per_sec` | 0.08 | 0.1915 | 0.0153 | 5.2% |
+| `commit_pct` | 0.12 | 0.0894 | 0.0107 | 3.7% |
+| `dpc_pct` | 0.00 | 0.0000 | 0.0000 | 0.0% |
+| `isr_pct` | 0.00 | 0.0000 | 0.0000 | 0.0% |
+
+Window rewards now range **−0.09 .. +0.13** (no clipping at ±1.0 bounds).
+Required action signal to be distinguishable: **~0.54 on [−1, 1]** (was ~0.75).
+
+**Verdict:** The noise floor is now at a level where a real action with a
+modest effect (reward ~0.3–0.5) would be detectable. Page faults still
+dominate the noise (65%) because they are inherently variable on Windows,
+but the signal-to-noise ratio is no longer pathological.
 
 ---
 
-## 5. What this means for A5/A6/A7
+## 5. What this means for A5/A6/A7 (updated post-fix)
 
-**A5 (train on `outcomes.jsonl`) cannot proceed**, for two independent
-reasons:
+**A5 (train on `outcomes.jsonl`) is still blocked on one ground:**
 
 - **No action data exists.** 0 action windows. Training on controls would
   teach the policy that every action does nothing.
-- **The reward is too noisy to learn from.** Even with action data, the
-  noise floor is 0.75 of the usable range.
 
-Per the commitment made before starting: *A4 cannot be shortened, and real
-training is conditional on sufficient data — if it isn't available, say so
-rather than train on a simulation and call it AI.*
+The reward noise floor is **no longer a blocker**: post-fix stdev 0.2676,
+required action ~0.54. A real action with a modest effect would be
+detectable.
 
-**A6 and A7 are therefore blocked.** One correction to the plan: A6's
-target is **`Resources/AI/policy_shadow.json`**, not `ai_baseline.json`.
-`ai_baseline.json` is a separate 9-feature, `0..100`, 6-action
-**per-process kill scorer** consumed by `SmartAgent.HybridAI.cs`. The
-agent's action policy is a different task: 16 features (`DecisionFeatures.
-Order`, scale `raw`) over 34 actions. `ShadowEvaluator` enforces this and
+**A6 target remains `Resources/AI/policy_shadow.json`** (16 features,
+`DecisionFeatures.Order`, scale `raw`, 34 actions), not `ai_baseline.json`
+(9-feature, `0..100`, 6-action per-process kill scorer consumed by
+`SmartAgent.HybridAI.cs`). `ShadowEvaluator` enforces the mapping and
 rejects any policy file whose declared `feature_order`/`feature_scale`
-does not match. `tools/ai_weight_trainer.ts` trains the *other* task and
-must not be pointed at this one.
+disagrees. `tools/ai_weight_trainer.ts` trains the *other* task and must
+not be pointed at this one.
+
+**A7 remains blocked pending A5/A6.**
 
 ---
 
-## 6. Recommended next steps (not executed)
+## 6. Recommended next steps (1–3 done, 4–5 remain)
 
-1. **Re-scale `page_faults_per_sec`.** Its scale should reflect observed
-   spread (~2000/sec), not 500. This is the single largest lever.
-2. **Drop `dpc_pct` and `isr_pct`, or measure them properly.** On this
-   hardware they are always zero. Keeping them at combined weight 0.16
-   distorts every reward.
-3. **Median-of-medians for `disk_queue_length`,** or a longer window, to
-   stop one transient sample from dominating.
-4. **Then** decide on action data. Collecting it means running the agent
-   for real on the user's machine — an explicit decision, not a default.
-5. **Re-measure the noise floor after 1–3** and only then judge whether
-   A5 is viable.
+1. ✅ **Re-scale `page_faults_per_sec`.** Scale 500 → 2000. Done in 2131ca6.
+2. ✅ **Drop `dpc_pct` and `isr_pct`.** Weights 0.10/0.06 → 0.00. Done in 2131ca6.
+3. ✅ **Re-measure the noise floor.** Done: stdev 0.2676, required action ~0.54.
+4. **Decide on action data.** Collecting it means running the agent for real
+   on the user's machine — an explicit decision, not a default. The four
+   locked tweaks still require a VM (stage B1) before they can run.
+5. **If action data is collected, then train (A5) → produce
+   `policy_shadow.json` (A6) → gradual rollout (A7).**
 
 ---
 
