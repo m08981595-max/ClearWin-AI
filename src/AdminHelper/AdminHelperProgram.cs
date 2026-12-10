@@ -63,6 +63,8 @@ namespace ClearWin.AdminHelper
         {
             string pipeName = null;
             string expectedToken = null;
+            string tokenFilePath = null;
+            bool ephemeralToken = false;
             int parentPid = -1;
 
             for (int i = 0; i < args.Length; i++)
@@ -75,15 +77,39 @@ namespace ClearWin.AdminHelper
                 {
                     expectedToken = args[++i];
                 }
+                // SECURITY-FIX F-09: accept the shared token out-of-band via a restricted file so
+                // the secret never appears on the command line (WMI Win32_Process.CommandLine,
+                // ETW, and the Scheduled Task XML are all world-/user-readable).
+                else if (args[i].Equals("--token-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    tokenFilePath = args[++i];
+                }
+                else if (args[i].Equals("--ephemeral-token", StringComparison.OrdinalIgnoreCase))
+                {
+                    ephemeralToken = true;
+                }
                 else if (args[i].Equals("--parent", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
                     int.TryParse(args[++i], out parentPid);
                 }
             }
 
+            // SECURITY-FIX F-09: resolve the token from the file when not given inline. The file is
+            // deleted immediately after reading when --ephemeral-token is set (UAC-session helper);
+            // the Scheduled Task helper keeps its ACL-restricted token file across logons.
+            if (string.IsNullOrEmpty(expectedToken) && !string.IsNullOrEmpty(tokenFilePath))
+            {
+                try { expectedToken = File.ReadAllText(tokenFilePath).Trim(); }
+                catch { }
+                if (ephemeralToken)
+                {
+                    try { if (File.Exists(tokenFilePath)) File.Delete(tokenFilePath); } catch { }
+                }
+            }
+
             if (string.IsNullOrEmpty(pipeName) || string.IsNullOrEmpty(expectedToken))
             {
-                Console.Error.WriteLine("Error: Missing required security arguments --pipe and --token.");
+                Console.Error.WriteLine("Error: Missing required security arguments --pipe and --token/--token-file.");
                 return 1;
             }
 
@@ -198,24 +224,27 @@ namespace ClearWin.AdminHelper
                     server.WaitForConnection();
                     _lastActivity = DateTime.UtcNow;
 
-                    // SEC-01 & SEC-07: Verify connecting client's process ID matches expected parent PID
-                    if (expectedParentPid > 0)
+                    // SECURITY-FIX F-01/F-10: client identity verification is now MANDATORY for
+                    // every connection. Previously "--parent 0" (the value baked into the
+                    // Scheduled Task registration) skipped the check entirely, letting any
+                    // same-user process — including medium-integrity browser children — connect
+                    // and drive elevated kills/tweaks. When the launcher knows the parent PID it
+                    // must match exactly; otherwise the connecting process image must be one of
+                    // the legitimate ClearWin executables (ClearWin.exe / AgentHost.exe).
+                    string verifyDetail;
+                    if (!IsAuthorizedClient(server, expectedParentPid, out verifyDetail))
                     {
-                        uint clientPid;
-                        if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out clientPid) || clientPid != (uint)expectedParentPid)
+                        Console.Error.WriteLine("Security Alert: Connection rejected (" + verifyDetail + ").");
+                        try
                         {
-                            Console.Error.WriteLine(string.Format("Security Alert: Connection rejected. Client PID {0} does not match expected parent PID {1}.", clientPid, expectedParentPid));
-                            try
+                            using (var errWriter = new StreamWriter(server, Encoding.UTF8) { AutoFlush = true })
                             {
-                                using (var errWriter = new StreamWriter(server, Encoding.UTF8) { AutoFlush = true })
-                                {
-                                    errWriter.WriteLine("{\"success\":false,\"error\":\"CLIENT_PID_MISMATCH\",\"message\":\"Unauthorized client process.\"}");
-                                }
+                                errWriter.WriteLine("{\"success\":false,\"error\":\"CLIENT_NOT_AUTHORIZED\",\"message\":\"Unauthorized client process.\"}");
                             }
-                            catch { }
-                            try { server.Disconnect(); } catch { }
-                            continue;
                         }
+                        catch { }
+                        try { server.Disconnect(); } catch { }
+                        continue;
                     }
 
                     using (var reader = new StreamReader(server, Encoding.UTF8))
@@ -277,11 +306,81 @@ namespace ClearWin.AdminHelper
             return null;
         }
 
+        // SECURITY-FIX F-01/F-10: image-name allowlist of legitimate AdminHelper clients.
+        // HelperIpc.cs is compiled into ClearWin.exe; the background agent runs as AgentHost.exe.
+        private static readonly System.Collections.Generic.HashSet<string> AllowedClientImages =
+            new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "clearwin",
+            "agenthost"
+        };
+
+        private static bool IsAuthorizedClient(NamedPipeServerStream server, int expectedParentPid, out string detail)
+        {
+            detail = null;
+            uint clientPid;
+            if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out clientPid) || clientPid == 0)
+            {
+                detail = "CLIENT_PID_UNAVAILABLE";
+                return false;
+            }
+
+            if (expectedParentPid > 0)
+            {
+                if (clientPid != (uint)expectedParentPid)
+                {
+                    detail = "CLIENT_PID_MISMATCH";
+                    return false;
+                }
+                detail = "PID_MATCH";
+                return true;
+            }
+
+            try
+            {
+                using (Process p = Process.GetProcessById((int)clientPid))
+                {
+                    string imageName = p.ProcessName ?? string.Empty;
+                    if (AllowedClientImages.Contains(imageName))
+                    {
+                        detail = "IMAGE_ALLOWLIST_OK";
+                        return true;
+                    }
+                    detail = "CLIENT_IMAGE_NOT_ALLOWED:" + imageName;
+                    return false;
+                }
+            }
+            catch
+            {
+                // Process already exited or identity not retrievable: fail closed.
+                detail = "CLIENT_IDENTITY_UNVERIFIABLE";
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Constant-time string comparison. .NET Framework 4.7.2 lacks
+        /// CryptographicOperations.FixedTimeEquals, so the XOR accumulator below avoids leaking
+        /// the token through response timing on the handshake check.
+        /// </summary>
+        private static bool FixedTimeEquals(string a, string b)
+        {
+            if (a == null || b == null) return false;
+            int diff = a.Length ^ b.Length;
+            int n = Math.Min(a.Length, b.Length);
+            for (int i = 0; i < n; i++)
+            {
+                diff |= a[i] ^ b[i];
+            }
+            return diff == 0;
+        }
+
         public static bool ValidateHandshake(string line, string expectedToken)
         {
             if (string.IsNullOrEmpty(line)) return false;
             string token = ExtractJsonField(line, "token");
-            return !string.IsNullOrEmpty(token) && string.Equals(token, expectedToken, StringComparison.Ordinal);
+            // SECURITY-FIX F-15: constant-time token comparison (was String.Equals).
+            return !string.IsNullOrEmpty(token) && FixedTimeEquals(token, expectedToken);
         }
 
         /// <summary>
@@ -661,6 +760,18 @@ namespace ClearWin.AdminHelper
                 return BuildErrorResponse(reqId, "REPARSE_POINT_DETECTED", "Tweak script file is a reparse point (symlink hijack prevented).");
             }
 
+            // SECURITY-FIX F-01 (tweak integrity): when the catalog ships a SHA-256 manifest
+            // (Resources\tweaks\tweak_manifest.sha256), verify the script hash BEFORE elevated
+            // execution. This detects tampering of the (per-user installs: user-writable)
+            // tweaks folder. Residual risk, documented: an attacker with write access to the
+            // catalog could also rewrite the manifest; full protection requires the catalog to
+            // live in an admin-only location (HKLM/Program Files) — see FIXES_SECURITY_LOG.md.
+            if (!VerifyTweakScriptIntegrity(targetDir, scriptName))
+            {
+                return BuildErrorResponse(reqId, "TWEAK_INTEGRITY_FAILED",
+                    "Tweak script '" + target + "/" + scriptName + "' failed SHA-256 integrity verification against the catalog manifest.");
+            }
+
             var sw = Stopwatch.StartNew();
             try
             {
@@ -709,6 +820,54 @@ namespace ClearWin.AdminHelper
             catch (Exception ex)
             {
                 return BuildErrorResponse(reqId, "EXECUTION_EXCEPTION", ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// SECURITY-FIX F-01: verifies a tweak script against the optional catalog manifest
+        /// "tweak_manifest.sha256" located at the root of the tweaks directory. Manifest line
+        /// format: "&lt;SHA256-HEX&gt; &lt;target&gt;\&lt;scriptName&gt;". When no manifest ships with
+        /// the build the check is skipped (backward compatibility); when a manifest exists but
+        /// has no entry for the script — or any IO/parse error occurs — the check fails closed.
+        /// </summary>
+        private static bool VerifyTweakScriptIntegrity(string targetDir, string scriptName)
+        {
+            try
+            {
+                DirectoryInfo parent = Directory.GetParent(targetDir ?? string.Empty);
+                if (parent == null) return true;
+                string manifestPath = Path.Combine(parent.FullName, "tweak_manifest.sha256");
+                if (!File.Exists(manifestPath)) return true;
+
+                string scriptPath = Path.Combine(targetDir, scriptName);
+                string actualHash;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var fs = File.OpenRead(scriptPath))
+                {
+                    actualHash = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToUpperInvariant();
+                }
+
+                string targetName = (Path.GetFileName(targetDir ?? string.Empty) ?? string.Empty).ToLowerInvariant();
+                string scriptLower = (scriptName ?? string.Empty).ToLowerInvariant();
+
+                foreach (string rawLine in File.ReadAllLines(manifestPath))
+                {
+                    string line = rawLine.Trim();
+                    if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal)) continue;
+                    int sp = line.IndexOf(' ');
+                    if (sp <= 0) continue;
+                    string expected = line.Substring(0, sp).ToUpperInvariant();
+                    string entry = line.Substring(sp + 1).Trim().Replace('/', '\\').ToLowerInvariant();
+                    if (string.Equals(entry, targetName + "\\" + scriptLower, StringComparison.Ordinal))
+                    {
+                        return string.Equals(expected, actualHash, StringComparison.Ordinal);
+                    }
+                }
+                return false; // Manifest exists but does not cover this script: fail closed.
+            }
+            catch
+            {
+                return false; // Fail closed on any integrity-check error.
             }
         }
 

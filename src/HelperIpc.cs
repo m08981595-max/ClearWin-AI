@@ -16,6 +16,28 @@ namespace ClearWin.Background
     public static class AdminHelperClient
     {
         public const string PipeName = "ClearWinAgentHost";
+
+        // SECURITY-FIX F-10: register-helper-task.ps1 now generates a per-install random pipe
+        // name and publishes it in %LOCALAPPDATA%\ClearWin\agenthost_helper.pipe. The fixed,
+        // guessable name above could be squat-occupied by local malware (DoS + spoofed kill
+        // results). The client reads the published name first and falls back to the legacy
+        // constant only for installs registered before this fix.
+        private static string ResolvePipeName()
+        {
+            try
+            {
+                string pipePath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ClearWin", "agenthost_helper.pipe");
+                if (File.Exists(pipePath))
+                {
+                    string name = File.ReadAllText(pipePath).Trim();
+                    if (!string.IsNullOrEmpty(name) && name.Length <= 64) return name;
+                }
+            }
+            catch { }
+            return PipeName;
+        }
         private const int ConnectTimeoutMs = 3000;
         private const int ReadTimeoutMs = 5000;
 
@@ -86,7 +108,7 @@ namespace ClearWin.Background
             string requestId = Guid.NewGuid().ToString("N");
 
             using (var client = new NamedPipeClientStream(
-                ".", PipeName, PipeDirection.InOut, PipeOptions.None))
+                ".", ResolvePipeName(), PipeDirection.InOut, PipeOptions.None))
             {
                 client.Connect(ConnectTimeoutMs);
                 using (var writer = new StreamWriter(client, new UTF8Encoding(false), 1024, true) { AutoFlush = true })

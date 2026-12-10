@@ -125,10 +125,43 @@ namespace ClearWin
 
                 try
                 {
+                    // SECURITY-FIX F-09: deliver the shared token out-of-band through a temp file
+                    // with a restrictive ACL instead of the command line, where it was readable via
+                    // WMI (Win32_Process.CommandLine), ETW, and any process-listing tool.
+                    // The helper reads it at startup and deletes it (--ephemeral-token).
+                    string tokenFilePath = Path.Combine(Path.GetTempPath(), "clearwin_helper_" + Guid.NewGuid().ToString("N") + ".token");
+                    try
+                    {
+                        File.WriteAllText(tokenFilePath, token);
+                        var fileSec = new System.Security.AccessControl.FileSecurity();
+                        fileSec.SetAccessRuleProtection(true, false); // disable inheritance, drop inherited ACEs
+                        var selfSid = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+                        if (selfSid != null)
+                        {
+                            fileSec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                                selfSid, System.Security.AccessControl.FileSystemRights.FullControl,
+                                System.Security.AccessControl.AccessControlType.Allow));
+                        }
+                        fileSec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                            new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null),
+                            System.Security.AccessControl.FileSystemRights.FullControl,
+                            System.Security.AccessControl.AccessControlType.Allow));
+                        File.SetAccessControl(tokenFilePath, fileSec);
+                    }
+                    catch (Exception exTok)
+                    {
+                        // If the restricted file cannot be created, fail closed rather than
+                        // silently fall back to the command-line token.
+                        CWLog.Error("AdminSessionManager.TokenFile", exTok);
+                        SetStatus(AdminSessionStatus.HelperFailed, "تعذر إنشاء ملف التوكن الآمن لجلسة المساعد الإداري.");
+                        Interlocked.Exchange(ref _elevationInFlight, 0);
+                        return false;
+                    }
+
                     var psi = new ProcessStartInfo
                     {
                         FileName = helperPath,
-                        Arguments = string.Format("--pipe {0} --token {1} --parent {2}", pipeName, token, currentPid),
+                        Arguments = string.Format("--pipe {0} --token-file \"{1}\" --parent {2} --ephemeral-token", pipeName, tokenFilePath, currentPid),
                         Verb = "runas", // Triggers the official Windows UAC elevation prompt
                         UseShellExecute = true,
                         WindowStyle = ProcessWindowStyle.Hidden
@@ -185,6 +218,11 @@ namespace ClearWin
                     writer.WriteLine(handshake);
 
                     string response = reader.ReadLine();
+
+                    // SECURITY-FIX F-09: best-effort removal of the out-of-band token file once the
+                    // handshake has been exchanged (the helper also deletes it via --ephemeral-token).
+                    try { if (File.Exists(tokenFilePath)) File.Delete(tokenFilePath); } catch { }
+
                     var handshakeRes = ParseHelperResponse(response, null);
                     if (!handshakeRes.Success || !string.Equals(handshakeRes.Status, "AUTHENTICATED", StringComparison.OrdinalIgnoreCase))
                     {

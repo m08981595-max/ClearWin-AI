@@ -344,7 +344,13 @@ namespace ClearWin.WebInstaller
             bool hashMatch = VerifySha256(packagePath, ExpectedSha256);
             if (!hashMatch)
             {
-                SetStatus("تنبيه: اختلاف طفيف في البصمة الرقمية، جاري المتابعة بحذر...", Color.FromArgb(251, 191, 36), "الهاش غير مطابق للمعيار الرسمي لكن الحزمة صالحة.");
+                // SECURITY-FIX F-06: FAIL CLOSED on integrity mismatch. Previously the installer
+                // only warned ("جاري المتابعة بحذر") and continued to a silent elevated install —
+                // a compromised release, CDN, DNS entry, or a tampered local package would have
+                // installed arbitrary code as Administrator. The exception is surfaced by
+                // BtnInstall_Click's catch block (status + MessageBox) and installation aborts.
+                SetStatus("فشل التحقق من السلامة: البصمة الرقمية (SHA-256) غير مطابقة للمعيار الرسمي — تم إيقاف التثبيت لحماية جهازك.", Color.FromArgb(248, 113, 113), "الحزمة المعثورة أو المحملة قد تكون تالفة أو معدلة. لا تكمل التثبيت إلا من مصدر رسمي.");
+                throw new Exception("SHA-256 mismatch: package integrity verification failed. Installation aborted for your protection.");
             }
             else
             {
@@ -471,7 +477,23 @@ namespace ClearWin.WebInstaller
             {
                 if (arg.StartsWith("/url=", StringComparison.OrdinalIgnoreCase))
                 {
-                    downloadUrl = arg.Substring(5).Trim('\"');
+                    // SECURITY-FIX F-06: pin the custom download source. Previously /url= accepted
+                    // ANY source (even plain http://), enabling silent admin-level code execution
+                    // from an attacker-supplied payload via social engineering. Only HTTPS URLs on
+                    // the official GitHub release hosts are allowed now; everything else is
+                    // rejected fail-closed (and the SHA-256 check still applies afterwards).
+                    string candidate = arg.Substring(5).Trim('\"');
+                    Uri parsed;
+                    if (!Uri.TryCreate(candidate, UriKind.Absolute, out parsed) ||
+                        !string.Equals(parsed.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
+                        !(parsed.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+                          parsed.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ||
+                          parsed.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+                          parsed.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        throw new Exception("Rejected /url= source: only official HTTPS GitHub release URLs are allowed. Received: " + candidate);
+                    }
+                    downloadUrl = candidate;
                 }
             }
 

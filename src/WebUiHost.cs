@@ -210,6 +210,9 @@ namespace ClearWin
 
             if (_webView.CoreWebView2 == null) return;
 
+            // SECURITY-FIX F-08: harden the WebView2 surface immediately after the core is ready.
+            HardenWebViewSecurity();
+
             try
             {
                 _webView.CoreWebView2.WebMessageReceived -= OnWebMessage;
@@ -240,6 +243,62 @@ namespace ClearWin
                     catch (Exception exNav) { CWLog.Error("WebUiHost.NavRetry", exNav); }
                 }), System.Windows.Threading.DispatcherPriority.Loaded);
             }
+        }
+
+        // =====================================================================
+        // SECURITY-FIX F-08: WebView2 hardening. The host previously ran with all
+        // default settings: DevTools reachable via F12, default context menus, and
+        // unrestricted navigation/popup targets. Any XSS in the dashboard (e.g. the
+        // AI decision feed) could then open DevTools or navigate the bridge context
+        // to an attacker page. These guards shrink that blast radius:
+        //   - DevTools / context menus / browser accelerator keys / status bar OFF
+        //   - Navigation allowlisted to the trusted WebUI root (file://) or
+        //     https://appassets.html — anything else is cancelled
+        //   - New-window/popup requests are denied outright
+        // =====================================================================
+        private void HardenWebViewSecurity()
+        {
+            try
+            {
+                if (_webView == null || _webView.CoreWebView2 == null) return;
+                var settings = _webView.CoreWebView2.Settings;
+                if (settings != null)
+                {
+                    settings.AreDevToolsEnabled = false;
+                    settings.AreDefaultContextMenusEnabled = false;
+                    settings.AreBrowserAcceleratorKeysEnabled = false;
+                    settings.IsStatusBarEnabled = false;
+                    settings.AreHostObjectsAllowed = false;
+                }
+                _webView.CoreWebView2.NavigationStarting -= OnNavigationStartingGuard;
+                _webView.CoreWebView2.NavigationStarting += OnNavigationStartingGuard;
+                _webView.CoreWebView2.NewWindowRequested -= OnNewWindowRequestedBlock;
+                _webView.CoreWebView2.NewWindowRequested += OnNewWindowRequestedBlock;
+            }
+            catch (Exception ex) { CWLog.Error("WebUiHost.Harden", ex); }
+        }
+
+        private void OnNavigationStartingGuard(object sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            try
+            {
+                if (!IsTrustedWebUiUri(e.Uri))
+                {
+                    CWLog.Warn("WebUiHost.NavGuard", "Blocked navigation to untrusted URI: " + e.Uri);
+                    e.Cancel = true;
+                }
+            }
+            catch (Exception ex) { CWLog.Error("WebUiHost.NavGuard", ex); }
+        }
+
+        private void OnNewWindowRequestedBlock(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            try
+            {
+                CWLog.Warn("WebUiHost.NewWindow", "Blocked new-window/popup request: " + e.Uri);
+                e.Handled = true; // Deny window creation entirely.
+            }
+            catch (Exception ex) { CWLog.Error("WebUiHost.NewWindow", ex); }
         }
 
         private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
@@ -277,6 +336,8 @@ namespace ClearWin
                 _owner.ShowWebUiFallback("فشل تهيئة WebView2. تأكد من وجود WebView2 Runtime.");
                 return;
             }
+            // SECURITY-FIX F-08: also harden on the initialization-completed path (idempotent).
+            HardenWebViewSecurity();
             try
             {
                 _webView.CoreWebView2.WebMessageReceived -= OnWebMessage;

@@ -16,6 +16,21 @@ namespace ClearWin
         public static int Port = DEFAULT_PORT;
         public const int PORT = 27219;
         private static string _sessionToken;
+        private static DateTime _sessionTokenIssuedUtc = DateTime.UtcNow;
+
+        // SECURITY-FIX F-02: the bearer token is rotated periodically. It is no longer injected
+        // into served HTML at all, so rotation cannot break the dashboard; it only limits the
+        // lifetime of any token a local process might still observe elsewhere.
+        private static readonly TimeSpan TokenRotationInterval = TimeSpan.FromMinutes(30);
+
+        // SECURITY-FIX F-15: basic abuse throttle for POST /api/action. Unlimited token guessing
+        // from a local process is no longer free: after 30 failures within 60 seconds the endpoint
+        // enters a 60-second cooldown (429).
+        private static readonly object AuthThrottleLock = new object();
+        private static int _authFailCount;
+        private static DateTime _authFailWindowStartUtc = DateTime.UtcNow;
+        private static DateTime _authCooldownUntilUtc = DateTime.MinValue;
+        private const int AUTH_FAIL_LIMIT = 30;
 
         public static string SessionToken
         {
@@ -23,31 +38,52 @@ namespace ClearWin
             internal set { _sessionToken = value; }
         }
 
+        // SECURITY-FIX (regression hardening): diagnostics for the most recent Start() bind
+        // failure. Previously a bind exception was swallowed by a single log line and the
+        // bridge stayed permanently dead for the whole process lifetime with no way to tell.
+        internal static string LastStartError { get; private set; }
+
         public static void Start(MainWindow owner)
         {
             _mainWindow = owner;
             if (_running) return;
-            try
-            {
-                byte[] tokenBytes = new byte[32];
-                using (var rng = new System.Security.Cryptography.RNGCryptoServiceProvider())
-                {
-                    rng.GetBytes(tokenBytes);
-                }
-                _sessionToken = BitConverter.ToString(tokenBytes).Replace("-", "").ToLowerInvariant();
+            LastStartError = null;
 
-                _listener = new HttpListener();
-                _listener.Prefixes.Add("http://127.0.0.1:" + Port + "/");
-                _listener.Prefixes.Add("http://localhost:" + Port + "/");
-                _listener.Start();
-                _running = true;
-                _thread = new Thread(ListenLoop) { IsBackground = true, Name = "CW_WebBridge" };
-                _thread.Start();
-                CWLog.Info("WebBridge", "LocalWebBridge listening on port " + Port);
-            }
-            catch (Exception ex)
+            // SECURITY-FIX (regression hardening): bounded retry on bind. A transient port
+            // conflict (previous instance still releasing the socket, or a concurrent process
+            // holding the test port) used to kill the bridge silently — every later probe then
+            // observed a connection failure instead of an HTTP response.
+            for (int attempt = 1; attempt <= 3 && !_running; attempt++)
             {
-                CWLog.Warn("WebBridge", "Could not bind local HTTP listener: " + ex.Message);
+                try
+                {
+                    _sessionToken = GenerateSessionToken();
+                    _sessionTokenIssuedUtc = DateTime.UtcNow;
+
+                    _listener = new HttpListener();
+                    _listener.Prefixes.Add("http://127.0.0.1:" + Port + "/");
+                    _listener.Prefixes.Add("http://localhost:" + Port + "/");
+                    _listener.Start();
+                    _running = true;
+                    _thread = new Thread(ListenLoop) { IsBackground = true, Name = "CW_WebBridge" };
+                    _thread.Start();
+                    CWLog.Info("WebBridge", "LocalWebBridge listening on port " + Port);
+                }
+                catch (Exception ex)
+                {
+                    LastStartError = ex.Message;
+                    if (_listener != null)
+                    {
+                        try { _listener.Close(); } catch { }
+                        _listener = null;
+                    }
+                    if (attempt < 3) Thread.Sleep(400);
+                }
+            }
+
+            if (!_running)
+            {
+                CWLog.Warn("WebBridge", "Could not bind local HTTP listener after 3 attempts: " + (LastStartError ?? "unknown"));
             }
         }
 
@@ -156,6 +192,59 @@ namespace ClearWin
             res.Close();
         }
 
+        // SECURITY-FIX F-02: 32-byte cryptographically random session token (hex).
+        private static string GenerateSessionToken()
+        {
+            byte[] tokenBytes = new byte[32];
+            using (var rng = new System.Security.Cryptography.RNGCryptoServiceProvider())
+            {
+                rng.GetBytes(tokenBytes);
+            }
+            return BitConverter.ToString(tokenBytes).Replace("-", "").ToLowerInvariant();
+        }
+
+        // SECURITY-FIX F-15: constant-time string comparison (.NET Framework 4.7.2 has no
+        // CryptographicOperations.FixedTimeEquals). Avoids leaking the bearer token through
+        // response-timing differences on the /api/action gate.
+        private static bool FixedTimeEquals(string a, string b)
+        {
+            if (a == null || b == null) return false;
+            int diff = a.Length ^ b.Length;
+            int n = Math.Min(a.Length, b.Length);
+            for (int i = 0; i < n; i++)
+            {
+                diff |= a[i] ^ b[i];
+            }
+            return diff == 0;
+        }
+
+        // SECURITY-FIX F-02: rotate the bearer token once it is older than the interval. The
+        // dashboard never consumes the HTTP token (it uses the trusted WebView2 postMessage
+        // channel where WebUiHost re-pushes the current token after each navigation), so this
+        // cannot break the UI; it only bounds the usefulness of any observed token.
+        private static string EnsureFreshToken()
+        {
+            lock (AuthThrottleLock)
+            {
+                if (string.IsNullOrEmpty(_sessionToken) ||
+                    (DateTime.UtcNow - _sessionTokenIssuedUtc) >= TokenRotationInterval)
+                {
+                    _sessionToken = GenerateSessionToken();
+                    _sessionTokenIssuedUtc = DateTime.UtcNow;
+                }
+                return _sessionToken;
+            }
+        }
+
+        // SECURITY-FIX (regression hardening): logging must never be able to abort request
+        // handling. A throw from CWLog inside a reject path used to escape to the outer catch,
+        // which closed the connection WITHOUT sending any HTTP response — clients observed a
+        // connection failure (probe code -1) instead of the intended 403.
+        private static void SafeWarn(string category, string message)
+        {
+            try { CWLog.Warn(category, message); } catch { }
+        }
+
         private static void HandleRequest(HttpListenerContext ctx)
         {
             try
@@ -179,7 +268,7 @@ namespace ClearWin
 
                 if (string.Equals(secFetchSite, "cross-site", StringComparison.OrdinalIgnoreCase))
                 {
-                    CWLog.Warn("LocalWebBridge", "Blocked untrusted cross-origin request via Sec-Fetch-Site: " + secFetchSite);
+                    SafeWarn("LocalWebBridge", "Blocked untrusted cross-origin request via Sec-Fetch-Site: " + secFetchSite);
                     SendJsonResponse(res, 403, "{\"ok\":false,\"error\":\"Forbidden: Untrusted cross-site request\"}");
                     return;
                 }
@@ -189,14 +278,14 @@ namespace ClearWin
 
                 if (hasOrigin && !IsTrustedOrigin(origin, false))
                 {
-                    CWLog.Warn("LocalWebBridge", "Blocked untrusted Origin: " + origin);
+                    SafeWarn("LocalWebBridge", "Blocked untrusted Origin: " + origin);
                     SendJsonResponse(res, 403, "{\"ok\":false,\"error\":\"Forbidden: Untrusted Origin\"}");
                     return;
                 }
 
                 if (hasReferer && !IsTrustedReferer(referer, false))
                 {
-                    CWLog.Warn("LocalWebBridge", "Blocked untrusted Referer: " + referer);
+                    SafeWarn("LocalWebBridge", "Blocked untrusted Referer: " + referer);
                     SendJsonResponse(res, 403, "{\"ok\":false,\"error\":\"Forbidden: Untrusted Referer\"}");
                     return;
                 }
@@ -204,7 +293,7 @@ namespace ClearWin
                 // SEC-04: Do NOT allow empty origin/referer blindly for state-altering requests (POST /api/action)
                 if (isStateAltering && !hasOrigin && !hasReferer)
                 {
-                    CWLog.Warn("LocalWebBridge", "Blocked state-altering request without Origin or Referer.");
+                    SafeWarn("LocalWebBridge", "Blocked state-altering request without Origin or Referer.");
                     SendJsonResponse(res, 403, "{\"ok\":false,\"error\":\"Forbidden: Origin or Referer header required for state-altering requests\"}");
                     return;
                 }
@@ -250,11 +339,43 @@ namespace ClearWin
                         return;
                     }
 
-                    // SEC-04: Enforce X-ClearWin-Token header on POST /api/action
-                    string tokenHeader = req.Headers["X-ClearWin-Token"];
-                    if (string.IsNullOrEmpty(_sessionToken) || string.IsNullOrEmpty(tokenHeader) || !string.Equals(_sessionToken, tokenHeader, StringComparison.Ordinal))
+                    // SECURITY-FIX F-15: throttle repeated failed authentications before spending
+                    // any work: after AUTH_FAIL_LIMIT failures in 60s, cool the endpoint down 60s.
+                    lock (AuthThrottleLock)
                     {
-                        CWLog.Warn("LocalWebBridge", "Blocked /api/action request due to missing or invalid X-ClearWin-Token.");
+                        DateTime nowUtc = DateTime.UtcNow;
+                        if (nowUtc < _authCooldownUntilUtc)
+                        {
+                            SendJsonResponse(res, 429, "{\"ok\":false,\"error\":\"Too many failed authentications; cooldown active\"}");
+                            return;
+                        }
+                        if ((nowUtc - _authFailWindowStartUtc).TotalSeconds > 60)
+                        {
+                            _authFailWindowStartUtc = nowUtc;
+                            _authFailCount = 0;
+                        }
+                    }
+
+                    // SEC-04: Enforce X-ClearWin-Token header on POST /api/action
+                    // SECURITY-FIX F-02/F-15: the compared token is the freshly rotated one and the
+                    // comparison is constant-time.
+                    string currentToken = EnsureFreshToken();
+                    string tokenHeader = req.Headers["X-ClearWin-Token"];
+                    bool tokenOk = !string.IsNullOrEmpty(currentToken) &&
+                                   !string.IsNullOrEmpty(tokenHeader) &&
+                                   FixedTimeEquals(currentToken, tokenHeader);
+                    if (!tokenOk)
+                    {
+                        lock (AuthThrottleLock)
+                        {
+                            _authFailCount++;
+                            if (_authFailCount >= AUTH_FAIL_LIMIT)
+                            {
+                                _authCooldownUntilUtc = DateTime.UtcNow.AddSeconds(60);
+                                _authFailCount = 0;
+                            }
+                        }
+                        SafeWarn("LocalWebBridge", "Blocked /api/action request due to missing or invalid X-ClearWin-Token.");
                         SendJsonResponse(res, 403, "{\"ok\":false,\"error\":\"Forbidden: Invalid or missing X-ClearWin-Token\"}");
                         return;
                     }
@@ -308,7 +429,7 @@ namespace ClearWin
 
                     if (IsSensitiveBridgeAction(action))
                     {
-                        CWLog.Warn("LocalWebBridge", "Blocked sensitive action via HTTP bridge: " + action);
+                        SafeWarn("LocalWebBridge", "Blocked sensitive action via HTTP bridge: " + action);
                         SendJsonResponse(res, 403, "{\"ok\":false,\"error\":\"Sensitive system operations are forbidden via LocalWebBridge\"}");
                         return;
                     }
@@ -367,17 +488,12 @@ namespace ClearWin
                     if (filePath.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
                     {
                         res.ContentType = "text/html; charset=utf-8";
-                        if (!string.IsNullOrEmpty(_sessionToken))
-                        {
-                            string html = Encoding.UTF8.GetString(bytes);
-                            string tokenScript = string.Format("<script>window.__clearWinToken = '{0}';</script>", _sessionToken);
-                            int headIdx = html.IndexOf("<head>", StringComparison.OrdinalIgnoreCase);
-                            if (headIdx >= 0)
-                            {
-                                html = html.Insert(headIdx + 6, tokenScript);
-                                bytes = Encoding.UTF8.GetBytes(html);
-                            }
-                        }
+                        // SECURITY-FIX F-02: the session token is NEVER injected into served HTML.
+                        // Previously any local process could simply GET / and harvest
+                        // window.__clearWinToken, then abuse POST /api/action (UAC spam, audit-log
+                        // exfiltration, window:close DoS). The token is delivered exclusively
+                        // through the trusted WebView2 channel (WebUiHost pushes it to the page
+                        // after navigation), and the dashboard itself never reads it over HTTP.
                     }
                     else if (filePath.EndsWith(".js", StringComparison.OrdinalIgnoreCase)) res.ContentType = "application/javascript; charset=utf-8";
                     else if (filePath.EndsWith(".css", StringComparison.OrdinalIgnoreCase)) res.ContentType = "text/css; charset=utf-8";
@@ -393,8 +509,22 @@ namespace ClearWin
             }
             catch (Exception ex)
             {
-                CWLog.Error("WebBridge.HandleRequest", ex);
-                try { ctx.Response.Close(); } catch { }
+                try { CWLog.Error("WebBridge.HandleRequest", ex); } catch { }
+                // SECURITY-FIX (regression hardening): never drop the connection without a
+                // response. If handling failed before any status was written (e.g. a logging
+                // or serialization throw on a reject path), answer with an explicit 500 so the
+                // client observes a real HTTP error instead of a connection failure. If the
+                // response was already sent/closed, the write below throws and is ignored.
+                try
+                {
+                    ctx.Response.StatusCode = 500;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    byte[] errBytes = Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Internal bridge error\"}");
+                    ctx.Response.ContentLength64 = errBytes.Length;
+                    ctx.Response.OutputStream.Write(errBytes, 0, errBytes.Length);
+                    ctx.Response.Close();
+                }
+                catch { }
             }
         }
     }

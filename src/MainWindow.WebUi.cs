@@ -476,7 +476,12 @@ namespace ClearWin
                                 }
                                 else if (actLower == "startup.toggle" || actLower == "startup.review-toggle" || actLower == "mock-startup-toggle")
                                 {
-                                    bool isConfirmed = WebUiHost.ExtractJsonBool(payload, "confirmed");
+                                    // SECURITY-FIX F-04: a "confirmed" flag inside the web payload is
+                                    // NOT trusted evidence of user consent — the page that requested
+                                    // the action also supplies it. Yellow-tier confirmation must come
+                                    // from the native MessageBox below (host-issued), so we always
+                                    // start unconfirmed and let the native dialog decide.
+                                    bool isConfirmed = false;
                                     var gate = ActionPolicyGate.Evaluate("startup.toggle", ActionRequester.User, isConfirmed, AdminSessionManager.IsAdminConnected);
                                     if (!gate.Allowed && gate.Status == PolicyEvaluationStatus.RequiresUserConfirmation_YellowTier)
                                     {
@@ -529,7 +534,11 @@ namespace ClearWin
                                     int pid;
                                     if (int.TryParse(pidStr, out pid) && pid > 4)
                                     {
-                                        bool isConfirmed = WebUiHost.ExtractJsonBool(payload, "confirmed");
+                                        // SECURITY-FIX F-04: payload-supplied "confirmed" is not trusted
+                                        // for Yellow-tier kills. The native confirmation dialog below is
+                                        // the only path that can set isConfirmed = true, so a compromised
+                                        // or spoofed web message can no longer kill processes silently.
+                                        bool isConfirmed = false;
                                         var gate = ActionPolicyGate.Evaluate("apps.kill-process", ActionRequester.User, isConfirmed, AdminSessionManager.IsAdminConnected);
                                         if (!gate.Allowed && gate.Status == PolicyEvaluationStatus.RequiresUserConfirmation_YellowTier)
                                         {

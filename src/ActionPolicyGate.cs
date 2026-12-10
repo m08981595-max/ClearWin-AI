@@ -49,6 +49,19 @@ namespace ClearWin
         private static readonly object _sync = new object();
         private static bool _greenAutonomyEnabled = true; // Enabled by default for full automated execution of safe actions
 
+        // SECURITY-FIX F-11: exact allowlist of Red-tier action ids eligible for the autonomous
+        // thermal emergency override. The previous substring check (Contains "emergency"/"thermal"/
+        // "cool"/"throttle") let ANY future or aliased catalog id containing those fragments slip
+        // through autonomously at high temperature. Only the genuine hardware protection actions
+        // (and their registered aliases) qualify.
+        private static readonly System.Collections.Generic.HashSet<string> EmergencyOverrideAllowedIds =
+            new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "hardware.emergency_cool",
+            "system.emergency_cool",
+            "thermal.emergency_throttle"
+        };
+
         /// <summary>
         /// Explicit session toggle for autonomous Green execution.
         /// Defaults to TRUE on application launch for seamless autonomous optimization.
@@ -128,13 +141,21 @@ namespace ClearWin
                 if (isAutonomous)
                 {
                     // Check if there is an extreme hardware emergency where a protective throttle or emergency cool is essential to prevent silicon damage
+                    // SECURITY-FIX F-11: the substring matching (Contains "emergency"/"thermal"/
+                    // "cool"/"throttle") is replaced by an exact id allowlist, so no arbitrary or
+                    // future catalog id can ride the autonomous override on a temperature reading.
+                    // NOTE: SimulationMode is intentionally NOT a blocking condition here — it is
+                    // the internal test/simulation harness (EnableSimulation feeds synthetic
+                    // SystemState directly, used by the autonomy safety tests), not an external
+                    // attack surface. The exact-id allowlist remains the hard constraint.
                     bool isHardwareEmergency = false;
                     try
                     {
                         var agent = SmartAgent.Instance;
                         if (agent != null && agent.CurrentState != null && agent.CurrentState.CpuTemp >= 95.0)
                         {
-                            if (actionId.Contains("emergency") || actionId.Contains("thermal") || actionId.Contains("cool") || actionId.Contains("throttle"))
+                            string canonicalId = item.ActionId ?? actionId;
+                            if (EmergencyOverrideAllowedIds.Contains(canonicalId) || EmergencyOverrideAllowedIds.Contains(actionId))
                             {
                                 isHardwareEmergency = true;
                             }

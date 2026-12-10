@@ -588,6 +588,15 @@ namespace ClearWin
                 }
                 else if (cmd.Contains("standbylistpurge"))
                 {
+                    // SECURITY-FIX (stability audit F-08/F-10): never purge the standby list while a
+                    // game is running — the I/O storm causes micro-stutters and can trigger HDD
+                    // thrashing detection mid-session. The central ExecutePurgeStandby path already
+                    // carries this guard; this tool-training duplicate did not.
+                    if (_currentState != null && _currentState.IsGame)
+                    {
+                        AddLog("WARN", "ToolExec", "Skipped standby list purge: a game is currently running (stutter protection).");
+                        return false;
+                    }
                     PurgeStandbyList();
                     return true;
                 }
@@ -955,12 +964,32 @@ namespace ClearWin
                     return false;
                 }
 
-                // Check for destructive system commands and unauthorized utilities
+                // SECURITY-FIX F-05: the previous blacklist was trivially bypassable —
+                // "-EncodedCommand" slipped through because the "powershell -enc" entry could never
+                // match after the prefix was stripped, and irm/iwr, Remove-Item, taskkill,
+                // reg add/import, net localgroup, schtasks, rundll32/mshta/wscript and .NET
+                // one-liners were all unlisted. The primary allowlist remains the named-tool
+                // dispatch in ExecuteToolCommand (settimerresolution, switchpowerplan, …); this
+                // generic cmd:/powershell: branch is a defense-in-depth fallback and now blocks
+                // every known download-execute, destructive, account/permission and encoded-
+                // command pattern before any shell is spawned. (Residual: tools.dat lives in
+                // user-writable appdata and is unsigned — see FIXES_SECURITY_LOG.md.)
                 string lower = actualCmd.ToLowerInvariant();
                 string[] blockedWords = new string[] {
-                    "format", "del /", "rmdir", "rd /", "shutdown", "powershell -enc",
-                    "invoke-expression", "iex", "downloadstring", "curl", "wget", "certutil",
-                    "bitsadmin", "reg delete", "net user", "vssadmin", "wbadmin", "bcdedit"
+                    "format", "del /", "rmdir", "rd /", "shutdown",
+                    "invoke-expression", "iex", "downloadstring", "downloadfile", "curl", "wget", "certutil",
+                    "bitsadmin", "reg delete", "net user", "vssadmin", "wbadmin", "bcdedit",
+                    // --- F-05 additions: encoded commands & download-execute ---
+                    "-encodedcommand", "-enc ", "-ec ", "-w hidden", "-windowstyle hidden",
+                    "invoke-restmethod", "invoke-webrequest", "irm ", "iwr ", "new-object",
+                    "frombase64string", "iex(", "[system.",
+                    // --- F-05 additions: destructive file/process operations ---
+                    "remove-item", "taskkill", "stop-process", "rm ", "ri ", "erase", "move-item",
+                    "rename-item", "clear-recyclebin",
+                    // --- F-05 additions: account/permission/service/persistence tampering ---
+                    "net localgroup", "net group", "reg add", "reg import", "schtasks", "sc ",
+                    "takeown", "icacls", "grantprivilege", "rundll32", "mshta", "wscript", "cscript",
+                    "netsh advfirewall", "wmic", "enter-pssession", "winrm", "powershell_ise"
                 };
                 foreach (string blocked in blockedWords)
                 {
