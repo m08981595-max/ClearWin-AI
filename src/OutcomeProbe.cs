@@ -83,30 +83,45 @@ namespace ClearWin
         // The delta that counts as a full unit of improvement. Chosen from
         // the scale of each metric on a real desktop, not tuned to any
         // particular action.
+        //
+        // CHANGED 2026-12-10 (post A4): page_faults_per_sec was 500.0, but
+        // observed delta stdev was ~2000/sec (4 scale units), so one metric
+        // with weight 0.08 swung the whole reward by ~0.32 (67% of noise).
+        // Rescaled to 2000.0 so one scale unit = observed stdev.
+        //
+        // DPC and ISR are set to 0 weight below - they are dead on this
+        // hardware (always 0.0), but keeping their scale entries preserves
+        // array alignment with MetricNames.
         private static readonly double[] MetricScale = new double[]
         {
-            512.0,  // MB of available RAM
-            5.0,    // percentage points of commit charge
-            500.0,  // page faults / sec
-            10.0,   // percentage points of CPU
-            2.0,    // percentage points of DPC
-            2.0,    // percentage points of ISR
-            2.0,    // queued I/O operations
-            5000.0, // context switches / sec
-            4.0,    // milliseconds of frame time
-            5.0     // degrees Celsius
+            512.0,   // MB of available RAM
+            5.0,     // percentage points of commit charge
+            2000.0,  // page faults / sec  (was 500.0)
+            10.0,    // percentage points of CPU
+            2.0,     // percentage points of DPC (dead, weight 0)
+            2.0,     // percentage points of ISR (dead, weight 0)
+            2.0,     // queued I/O operations
+            5000.0,  // context switches / sec
+            4.0,     // milliseconds of frame time
+            5.0      // degrees Celsius
         };
 
         // Weights sum to 1.0 over the metrics that are actually available in
         // a window; BuildRecord renormalises when a metric is missing.
+        //
+        // CHANGED 2026-12-10 (post A4): DPC and ISR weights set to 0.0.
+        // On this hardware they are constant 0.0 in all 15 control windows.
+        // Keeping them at 0.16 combined weight silently inflated whatever was
+        // left. A metric with weight 0 contributes nothing to reward and
+        // nothing to weightSum, so it is effectively dropped.
         private static readonly double[] MetricWeight = new double[]
         {
             0.22, // available RAM
             0.12, // commit charge
             0.08, // page faults
             0.14, // CPU
-            0.10, // DPC
-            0.06, // ISR
+            0.00, // DPC (dead on this hardware)
+            0.00, // ISR (dead on this hardware)
             0.10, // disk queue
             0.08, // context switches
             0.06, // frame time

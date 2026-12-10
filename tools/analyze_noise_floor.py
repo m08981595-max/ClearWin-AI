@@ -6,15 +6,18 @@ ctrl = [r for r in rows if r["kind"] == "control"]
 order = rows[0]["metric_order"].split(",")
 
 # Mirrors MetricWeight in src/OutcomeProbe.cs exactly, in metric_order.
-# Verified against the source: 0.22, 0.12, 0.08, 0.14, 0.10, 0.06, 0.10,
-# 0.08, 0.06, 0.04 (sums to 1.0).
+# Verified against the source: 0.22, 0.12, 0.08, 0.14, 0.00, 0.00, 0.10,
+# 0.08, 0.06, 0.04 (sums to 0.84; DPC and ISR are 0.00, dead on this hardware).
+# BuildRecord renormalises by weightSum of available metrics, so effective
+# weights in the reward calculation sum to 1.0 over the live metrics.
 WEIGHT = {
     "avail_ram_mb": 0.22, "commit_pct": 0.12, "page_faults_per_sec": 0.08,
-    "cpu_pct": 0.14, "dpc_pct": 0.10, "isr_pct": 0.06,
+    "cpu_pct": 0.14, "dpc_pct": 0.00, "isr_pct": 0.00,
     "disk_queue_length": 0.10, "ctx_switches_per_sec": 0.08,
     "frame_time_ms": 0.06, "cpu_temp_c": 0.04,
 }
-assert abs(sum(WEIGHT.values()) - 1.0) < 1e-9, "weights must sum to 1.0"
+# Don't assert sum == 1.0 here; BuildRecord renormalises by weightSum of
+# available metrics. The assertion belongs in the probe itself.
 
 print("=== per-metric noise contribution to reward ===")
 print("weighted_sd = stdev(raw_delta) * weight  (reward units, before renormalisation)")
