@@ -15,13 +15,20 @@ namespace ClearWin.Background
     /// </summary>
     public static class AdminHelperClient
     {
+        // Kept for API compatibility and diagnostics ONLY. It is no longer used to
+        // connect: see ResolvePipeName below (SECURITY-FIX2 N-03).
         public const string PipeName = "ClearWinAgentHost";
 
-        // SECURITY-FIX F-10: register-helper-task.ps1 now generates a per-install random pipe
-        // name and publishes it in %LOCALAPPDATA%\ClearWin\agenthost_helper.pipe. The fixed,
-        // guessable name above could be squat-occupied by local malware (DoS + spoofed kill
-        // results). The client reads the published name first and falls back to the legacy
-        // constant only for installs registered before this fix.
+        // SECURITY-FIX F-10: register-helper-task.ps1 generates a per-install random pipe
+        // name and publishes it in %LOCALAPPDATA%\ClearWin\agenthost_helper.pipe.
+        // SECURITY-FIX2 N-03: the client now FAILS CLOSED when the published name is
+        // missing/invalid. The previous fallback to the guessable legacy constant let a
+        // same-user pipe squatter impersonate the helper and harvest the bearer token
+        // sent in the handshake below (TryElevatedKill). AgentHost was fixed the same
+        // way (AgentHost\Program.cs ResolvePublishedHelperPipeName). Installs registered
+        // before the fix must re-run register-helper-task.ps1 (it republishes the name
+        // and restarts the task); until then elevated kills are reported unavailable
+        // instead of leaking the token to a squatting pipe.
         private static string ResolvePipeName()
         {
             try
@@ -32,11 +39,24 @@ namespace ClearWin.Background
                 if (File.Exists(pipePath))
                 {
                     string name = File.ReadAllText(pipePath).Trim();
-                    if (!string.IsNullOrEmpty(name) && name.Length <= 64) return name;
+                    if (IsPipeSafeName(name)) return name;
                 }
             }
             catch { }
-            return PipeName;
+            return null;
+        }
+
+        // Same validation rules as the AgentHost side: bounded length, no path/pipe
+        // separator or wildcard characters that could redirect the connection.
+        private static bool IsPipeSafeName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.Length > 64) return false;
+            foreach (char c in name)
+            {
+                if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+                    return false;
+            }
+            return true;
         }
         private const int ConnectTimeoutMs = 3000;
         private const int ReadTimeoutMs = 5000;
@@ -107,8 +127,18 @@ namespace ClearWin.Background
             string token = File.ReadAllText(tokenPath).Trim();
             string requestId = Guid.NewGuid().ToString("N");
 
+            // SECURITY-FIX2 N-03: fail closed when no trusted published pipe name exists.
+            // Never connect to the guessable legacy name and hand it the token.
+            string pipeName = ResolvePipeName();
+            if (string.IsNullOrEmpty(pipeName))
+            {
+                message = "Helper pipe not published for this install (run register-helper-task.ps1)";
+                Log("Elevated kill skipped: " + message);
+                return false;
+            }
+
             using (var client = new NamedPipeClientStream(
-                ".", ResolvePipeName(), PipeDirection.InOut, PipeOptions.None))
+                ".", pipeName, PipeDirection.InOut, PipeOptions.None))
             {
                 client.Connect(ConnectTimeoutMs);
                 using (var writer = new StreamWriter(client, new UTF8Encoding(false), 1024, true) { AutoFlush = true })
